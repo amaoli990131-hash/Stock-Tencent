@@ -233,6 +233,34 @@ nav,.actions{box-shadow:0 -6px 20px #27196608}
 nav button{color:#818095}
 nav .current{color:#5942b7}
 nav .current svg{fill:#eae5ff}
+nav button[data-do="tab:beginner"]{flex:1.23;color:#6149c0;white-space:nowrap}
+.easyEntry{width:100%;display:flex;align-items:center;gap:14px;padding:16px 18px;text-align:left;border-radius:18px;color:#fff;background:radial-gradient(ellipse at 80% 110%,#8061eb,transparent 70%),#201a3d}
+.easyEntry span{flex:1}.easyEntry b{font-size:17px}.easyEntry small{display:block;color:#e3dfff;margin-top:3px}
+.easyHeader{padding-bottom:22px;background:radial-gradient(ellipse at 85% 115%,#7753e6,transparent 70%),#11101d}
+.easyHeader h1{font-size:25px;margin-top:14px}
+.easyHeader p{font-size:13px;color:#e3dcff;margin:6px 0 2px}
+.easyHeader .top>svg{color:#c8b9ff}
+.easyBody{padding-top:14px}
+.easyNotice,.easyRisk{display:flex;gap:7px;align-items:flex-start}
+.easyNotice{background:#f4f1ff;color:#513e99;font-size:12px;padding:11px 12px;border-radius:12px;line-height:1.65}
+.easyNotice svg,.easyRisk svg{margin-top:2px}
+.easySummary{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:4px;margin-top:18px}
+.easySummary b{font-size:18px}.easySummary span{color:var(--soft);font-size:12px}
+.easyBody .caption{margin-top:3px}
+.easyCard{padding:15px 14px 9px}
+.easyCard .stock{gap:8px}.easyCard .star{width:34px;margin-right:-6px}
+.easyCard .name{min-width:0}.easyCard .name small{overflow:hidden;text-overflow:ellipsis}
+.easyCard .rank{background:#f1edff;color:var(--brand)}
+.easyCard .r1{color:white;background:linear-gradient(135deg,#9076f7,#5738c7)}
+.easyMetrics{display:grid;grid-template-columns:repeat(4,1fr);background:#f7f7fc;width:100%;margin:13px 0 10px;padding:10px 0;border-radius:11px;font-size:11px;color:var(--soft)}
+.easyMetrics b{display:block;margin-top:2px;color:var(--ink);font-size:14px;font-variant-numeric:tabular-nums}
+.easyMetrics span:last-child b{color:#995014}
+.easyCard p,.easyReview{font-size:13px;line-height:1.65;margin:7px 0}
+.easyCard .easyRisk{color:#78511b;border-top:1px solid var(--line);padding-top:9px;font-size:12px}
+.easyCard .subtle{margin-left:auto}
+.easyReview{color:var(--soft);padding:4px}
+.holdDate{display:block;font-size:12px;padding:0 0 12px;color:var(--brand)}
+.holdDate.due{color:#ab421c;font-weight:600}
 .primary{background:linear-gradient(#373545,#181722);border-radius:26px}
 .secondary,.ruleBlock{background:#f1eeff}
 .secondary,.danger{border-radius:26px}

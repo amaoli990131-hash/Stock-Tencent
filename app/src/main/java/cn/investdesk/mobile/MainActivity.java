@@ -108,7 +108,7 @@ public final class MainActivity extends Activity {
                         String id = u.getQueryParameter("id");
                         if (id != null && id.matches("(?:sh|sz)[0-9]{6}"))
                             return json(Market.history(id));
-                    } else if (path!=null && path.matches("/(index\\.html|(style|studio)\\.css|(studio|app|charts|engine|strategy|series|technical)\\.js)")) {
+                    } else if (path!=null && path.matches("/(index\\.html|(style|studio)\\.css|(studio|app|charts|engine|strategy|series|technical|beginner)\\.js)")) {
                         String mime=path.endsWith(".js")?"application/javascript":path.endsWith(".css")?"text/css":"text/html";
                         return new WebResourceResponse(mime,"UTF-8",getAssets().open(path.substring(1)));
                     }

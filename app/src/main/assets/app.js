@@ -19,8 +19,9 @@ const fetchJSON=async url=>{
 const baseIndex={sh000001:'上证指数',sz399001:'深证成指',sz399006:'创业板指'};
 const funds={sh510300:'沪深300ETF',sh510050:'上证50ETF',sh510500:'中证500ETF',sh512100:'中证1000ETF',sz159915:'创业板ETF',sh588000:'科创50ETF',sh512880:'证券ETF',sh512660:'军工ETF',sh512480:'半导体ETF',sh512690:'酒ETF'};
 
-const pages={home:'首页',market:'行情',settings:'策略',watch:'自选',diary:'复盘'};
+const pages={home:'首页',beginner:'小白选股',market:'行情',settings:'策略',watch:'自选',diary:'复盘'};
 const icons={
+  beginner:'M12 21V11M12 16C6 16 3 12 3 7C9 7 12 10 12 16ZM12 12C12 6 15 3 21 3C21 9 18 12 12 12ZM6 21H18',
   home:'M3 10 12 3 21 10V20A1 1 0 0 1 20 21H4A1 1 0 0 1 3 20Z M9 16H15',
   market:'M5 4V8M5 16V20M3 8H7V16H3ZM12 2V5M12 13V17M10 5H14V13H10ZM19 7V11M19 19V22M17 11H21V19H17Z',
   watch:'M12 2.6 15 8.7 21.8 9.7 16.9 14.5 18.1 21.2 12 18 5.9 21.2 7.1 14.5 2.2 9.7 9 8.7Z',
@@ -147,7 +148,7 @@ async function updateMini(){
 }
 function spin(){document.querySelectorAll('[data-do="refresh"]').forEach(x=>x.classList.toggle('spin',active||tab==='watch'?smallBusy:busy))}
 function refresh(){
-  if(!active&&(tab==='home'||tab==='market'))scan();
+  if(!active&&(tab==='home'||tab==='market'||tab==='beginner'))scan();
   updateMini();
   if(active)loadInfo(active,true,false);
 }
@@ -196,15 +197,102 @@ function home(){
     ${studio.quick()}
     <div class="meta"><button data-do="rules">${icon('timer',14)}${escape(studio.meta())}</button><button class="subtle" data-do="rules">${icon('info',14)}选股规则</button></div>
     ${s.ok?studio.summary():''}
-    ${section}${foot}
+    ${section}
+    <button class="easyEntry" data-do="tab:beginner">${icon('beginner',25)}<span><b>小白选股</b><small>偏激进 · 半年内 · 最多 3 只候选</small></span>${icon('next',19)}</button>
+    ${foot}
   </section>`;
+}
+let easySource=null,easyResult=null,easyError='',easyStatus='',easyJob=0;
+function screenBeginner(s){
+  if(!s.ok||easySource===rows)return;
+  const source=easySource=rows,ticket=++easyJob,started=performance.now();
+  const date=s.time.slice(0,4)+'-'+s.time.slice(4,6)+'-'+s.time.slice(6,8);
+  easyResult=null;easyError='';easyStatus='正在核对增长、趋势和回撤…';
+  const progress=message=>{
+    if(ticket!==easyJob)return;
+    easyStatus=message;
+    const label=$('#easyProgress');if(label)label.textContent=message;
+  };
+  Series.warm();
+  (async()=>{
+    try{
+      const [f]=await Promise.all([studio.factors(),Series.prepare(source.map(q=>q.id),date,progress)]);
+      if(ticket!==easyJob||source!==rows)return;
+      if(!f?.data||!f.date||f.date>date||!Number.isFinite(Date.parse(f.fetched))||
+         f.fetched>cnDate()||Date.parse(cnDate())-Date.parse(f.fetched)>7*86400000||
+         Object.keys(f.data).length<4800)throw Error('财报覆盖不足或已过期，请联网刷新。');
+      const input=Engine.eligible(source),history=Series.current(input,true);
+      if(!state().ok||input.length<total()*.95||Object.keys(history).length<input.length*.99)
+        throw Error('最新行情或日线覆盖不足，请刷新行情。');
+      easyResult={...Beginner.screen(input,f,history),date,report:f.date,time:s.time,
+        size:input.length,elapsed:((performance.now()-started)/1000).toFixed(2)};
+    }catch(err){
+      if(ticket===easyJob)easyError=err.message||'行情暂时不可用，请重试。';
+    }
+    if(ticket===easyJob&&source===rows&&!active&&tab==='beginner')render();
+  })();
+}
+function easyCard(p,i){
+  const q=quotes[p.id];
+  const risk=p.drawdown>=35?'过去半年波动大，留意回撤继续扩大。':
+    p.pe>=50?'估值较高，业绩放缓可能引发大幅回调。':
+    p.r60>=40?'近期涨幅较大，留意获利回吐。':'留意下一份财报中利润增速能否持续。';
+  return `<article class="card easyCard">
+    <div class="spread"><button class="stock" data-do="detail:${p.id}">
+      <span class="rank r${i+1}">0${i+1}</span>
+      <span class="name">${escape(q.name)}<small>${p.id.slice(2)} · ${escape(p.industry)}</small></span>
+      <span class="quote right ${cls(q.pct)}">${fmt(q.price)}<small>${pct(q.pct)}</small></span></button>${star(p.id)}</div>
+    <button class="easyMetrics" data-do="detail:${p.id}">
+      <span>营收同比<b>${pct(p.rev,1)}</b></span><span>净利同比<b>${pct(p.profit,1)}</b></span>
+      <span>60 日涨幅<b>${pct(p.r60,1)}</b></span><span>最大回撤<b>${fmt(p.drawdown,1)}%</b></span></button>
+    <p>营收和利润同步增长，现价高于 20 日均价 ${fmt(p.ma20)} 元。市盈率 ${fmt(p.pe,1)} 倍。</p>
+    <p class="easyRisk">${icon('risk',15)}<span>${risk}若收盘跌破 60 日均价（当前 ${fmt(p.ma60)} 元），重新评估趋势。</span></p>
+    <button class="subtle" data-do="detail:${p.id}">查看走势与财报 ${icon('next',14)}</button>
+  </article>`;
+}
+function beginner(){
+  const s=state();
+  screenBeginner(s);
+  const r=easyResult;
+  const retry=listButton('easyRetry','重新筛选');
+  const content=s.issue?empty('暂时无法筛选',escape(s.issue),retry):
+    !s.ok?empty('正在扫描沪深 A 股','等全市场报价就绪后自动筛选。'):
+    easyError?empty('本轮未完成',escape(easyError),retry):
+    !r?`<div class="loading"><i></i><b id="easyProgress">${escape(easyStatus)}</b><p>正在筛选全市场，请保持页面打开。</p></div>`:
+    `<div class="easySummary"><b>${r.picks.length} 只候选</b><span>${r.size.toLocaleString('en-US')} 只有效 · ${r.count} 只达标 · ${r.elapsed} 秒</span></div>
+    <p class="caption">行情 ${stamp(r.time)} · 财报 ${escape(r.report)}</p>
+    ${r.picks.length?r.picks.map(easyCard).join(''):empty('暂无符合条件的股票','本轮没有股票同时满足增长、趋势和风险条件。')}
+    <div class="easyReview">若从 ${r.date} 开始观察，半年截止日为 ${Beginner.horizon(r.date)}。在个股页点“记持仓”填写实际买入日，可在自选中查看到期日。应用不会自动卖出。</div>`;
+  return `<header class="easyHeader"><div class="top">${icon('beginner',25)}<b>小白选股</b><div class="push"></div>
+    <button class="checkUpdate" data-do="easyRules">怎么选的</button>${tool('refresh','refresh','刷新行情')}</div>
+    <h1>偏激进 · 半年内</h1><p>找业绩增长、股价走强的股票，每个行业最多 1 只。</p></header>
+    <section class="body easyBody"><div class="easyNotice">${icon('risk',16)}<span>近 120 个交易日最大回撤不超过 50%。未来仍可能亏损超过 50%。</span></div>${content}${foot}</section>`;
+}
+function easyRules(){
+  sheet('easyRules','小白选股怎么选',`<h3>最多看 3 只</h3>
+    <p>按偏激进、持有不超过半年设计。只从有效的沪深 A 股报价中选，每个行业保留排名最高的一只。没有合适的就留空。</p>
+    <h3>先看生意，再看股价</h3>
+    <p>剔除 ST、退市标记、上市初期标记和资料不足的股票。当日成交额至少 1 亿元，涨幅低于 9.5%，市盈率大于 0 且不超过 80 倍。</p>
+    <p>营收同比增长至少 10%，净利润同比增长至少 15%，净资产收益率和近四季经营现金流都为正。核对下一份财报是否仍在增长。</p>
+    <p>现价高于 20 日均价，20 日均价高于 60 日均价。近 60 日涨幅大于 0 且不超过 80%，近 20 日涨幅不超过 30%。</p>
+    <h3>50% 是历史门槛</h3>
+    <p>用前复权价格看最近 120 个交易日区间，从此前最高收盘价跌到随后低点，取最大跌幅。盘中最后一点用现价。超过 50% 或不足 121 个价格点的股票不入选。</p>
+    <p>这是单只股票的历史回撤，无法限制实际亏损或账户回撤。组合集中、跳空下跌和流动性不足都可能放大损失。</p>
+    <h3>如何排序</h3><p>成长占 40 分，趋势占 35 分，历史回撤越小最多加 15 分，市盈率越低最多加 10 分。分数只用于排序，规则未经收益回测。</p>
+    <p>行情来自腾讯，日线来自搜狐和腾讯等，财务数据来自东方财富。盘中成交额和价格会变化，候选名单会随刷新变化。</p>`);
+}
+function holdDate(h,id){
+  if(!h?.bought)return '';
+  const end=Beginner.horizon(h.bought),left=(Date.parse(end)-Date.parse(cnDate()))/86400000;
+  const hint=left<0?'已超过半年':left===0?'今天满半年':'还剩 '+left+' 天';
+  return `<button class="holdDate ${left<=7?'due':''}" data-do="hold:${id}">半年到期日 ${end} · ${hint}</button>`;
 }
 function table(ids,showHold=false){
   return `<div class="card table">${ids.map(id=>{
     const q=lookup(id),h=hold[id];
     return `<div class="row"><button class="stock" data-do="detail:${id}"><span class="name">${label(id)}<small>${id.slice(2)}　${q.time?stamp(q.time).slice(0,11):'暂无报价'}</small></span>
     <span class="right quote">${price(id,q.price)}${showHold?`<small>${h.qty} 股</small>`:''}</span><span class="change ${cls(q.pct)}">${pct(q.pct)}</span></button>
-    ${showHold?tool('hold:'+id,'edit','编辑持仓'):star(id)}</div>${showHold?`<button class="holding" data-do="hold:${id}">成本 ${fmt(h.cost,3)} 元　浮盈亏 <b class="${cls(q.price-h.cost)}">${cash((q.price-h.cost)*h.qty)}</b></button>`:''}`;
+    ${showHold?tool('hold:'+id,'edit','编辑持仓'):star(id)}</div>${showHold?`<button class="holding" data-do="hold:${id}">成本 ${fmt(h.cost,3)} 元　浮盈亏 <b class="${cls(q.price-h.cost)}">${cash((q.price-h.cost)*h.qty)}</b></button>${holdDate(h,id)}`:''}`;
   }).join('')}</div>`;
 }
 function choices(k,items,selected){return `<div class="tabs">${Object.entries(items).map(([id,t])=>listButton(k+':'+id,t,selected===id?'active':'')).join('')}</div>`}
@@ -254,7 +342,7 @@ function detail(id){
   const q=lookup(id),stock=Engine.isStock(id);
   const pairs=[['今开',price(id,q.open)],['最高',price(id,q.high)],['最低',price(id,q.low)],['昨收',price(id,q.prev)],['成交额',cash(q.amount)],['换手率',Number.isFinite(q.turnover)?fmt(q.turnover)+'%':'—']];
   if(stock)pairs.push(['市盈率',fmt(q.pe)],['市净率',fmt(q.pb)],['总市值',q.cap?fmt(q.cap)+'亿':'—']);
-  const p=studio.list(rows,state()).find(p=>p.id===id);
+  const p=tab==='beginner'?null:studio.list(rows,state()).find(p=>p.id===id);
   const hist=bars[id];
   return `<header><div class="top">${tool('back','back','返回')}<b>${label(id)}</b><span>${id.slice(2)}</span><div class="push"></div>${star(id)}${tool('refresh','refresh','更新个股')}</div></header>
     <section class="body details">
@@ -315,7 +403,7 @@ function render(){
   if(!keep&&unmount){unmount();unmount=null}
   nav.hidden=!!active;
   nav.innerHTML=Object.entries(pages).map(([k,v])=>`<button class="${k===tab?'current':''}" data-do="tab:${k}">${icon(k,23)}${v}</button>`).join('');
-  app.innerHTML=active?detail(active):({home,market,watch,diary}[tab])();
+  app.innerHTML=active?detail(active):({home,beginner,market,watch,diary}[tab])();
   if(!active&&tab==='home')thumbnails();
   if(active&&bars[active]?.bars?.length){
     const el=$('#chart');
@@ -366,6 +454,7 @@ function editHold(id){
   sheet('holdingEdit',label(id)+' · 持仓记录',`
     <label>持有数量（股或份）<input id="qty" inputmode="numeric" type="number" placeholder="填写数量" value="${h?.qty||''}"></label>
     <label>每股或每份成本（元）<input id="cost" inputmode="decimal" type="number" step="any" placeholder="填写成本价" value="${h?.cost||''}"></label>
+    <label>买入日期（选填，用于计算半年期限）<input type="date" id="bought" max="${cnDate()}" value="${escape(h?.bought||'')}"></label>
     <p>仅记录在本机，不会产生交易。</p>
     <div class="spread">${h?listButton('removeHold:'+id,'删除记录','danger'):''}${listButton('saveHold:'+id,'保存持仓')}</div>`);
 }
@@ -396,6 +485,8 @@ function action(act){
     case 'diary':diaryTab=a;render();break;
 
     case 'refresh':refresh();break;
+    case 'easyRules':easyRules();break;
+    case 'easyRetry':easySource=null;if(state().ok)render();else scan();break;
     case 'retryStrategy':if(state().ok){studio.update(rows,state(),true);render()}else refresh();break;
     case 'auto':auto=!auto;put('auto',auto);render();showRules();if(auto)resume();break;
     case 'rules':showRules();break;
@@ -412,7 +503,9 @@ function action(act){
     case 'saveHold':{
       const qty=Number($('#qty').value),cost=Number($('#cost').value);
       if(!Number.isInteger(qty)||qty<=0||qty>1e10||!(cost>0&&cost<1e7)){toast('请检查数量和成本，数量应为正整数');break}
-      const data={...hold,[a]:{qty,cost}};
+      const bought=$('#bought').value;
+      if(bought&&(!/^\d{4}-\d\d-\d\d$/.test(bought)||bought>cnDate()||!Number.isFinite(Date.parse(bought)))){toast('请检查买入日期');break}
+      const data={...hold,[a]:{qty,cost,bought}};
       if(!personal('hold',data))break;
       hold=data;close();watchTab='hold';render();toast('已保存到自选页的持仓记录');break;
     }
@@ -445,7 +538,7 @@ function resume(){
   if(document.hidden||tab==='diary'&&!active)return;
   const now=Date.now(),live=Engine.isTrading(now);
   if(!active&&tab!=='watch'){
-    if(!busy&&(tab==='home'||tab==='market')){
+    if(!busy&&(tab==='home'||tab==='market'||tab==='beginner')){
       const s=state();
       if((auto&&now-lastTry>=(live?60000:900000))||(!lastTry))scan();
       else if(!s.ok||s.state!=='live')render();
@@ -463,7 +556,8 @@ setInterval(()=>{
   if(live!==lastTrading){
     lastTrading=live;render();if(auto)refresh();
   }else if(live){
-    if(!studio.progress())resume();
+    if(tab==='beginner'||!studio.progress())resume();
+    if(tab==='beginner'&&!active&&!busy&&!state().ok&&easyResult)render();
     if(!active&&(tab==='home'||tab==='market')&&rows.length&&Date.now()-lastTry>=90000){
       if($('.pick')||$('.breadth'))render();
     }

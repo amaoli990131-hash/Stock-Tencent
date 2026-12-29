@@ -255,7 +255,7 @@ window.makeStudio = function({get,put,esc,icon,toast,sheet,close,apply,render,fe
     if(document.querySelector('.groups'))document.querySelector('.groups').scrollTop=gy;
     if(cmd!=='group'&&document.querySelector('.signals'))document.querySelector('.signals').scrollTop=sy;
   }
-  return {update,action,quick,list,match,meta,rules,summary,
+  return {update,action,quick,list,match,meta,rules,summary,factors:()=>load('factors'),
     title:()=>esc(modeTitle(config)),classic:()=>config.classic,progress:()=>message,error:()=>error,
     tags:p=>p.hits?.length?`<div class="hitTags">${esc(names(p.hits))}</div>`:''};
 };

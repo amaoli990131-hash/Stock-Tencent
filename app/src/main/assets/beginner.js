@@ -1,0 +1,60 @@
+// Independent of the strategy builder. All percentages below use percentage points.
+(function(root) {
+  'use strict';
+  const finite=Number.isFinite;
+  const scale=(x,cap)=>Math.max(0,Math.min(1,x/cap));
+  function trend(closes) {
+    if (!closes || closes.length<121) return null;
+    const n=closes.length;
+    let peak=0,drawdown=0,sum20=0,sum60=0;
+    for (let i=n-121;i<n;i++) {
+      const price=closes[i];
+      if (!finite(price) || price<=0) return null;
+      peak=Math.max(peak,price);
+      drawdown=Math.max(drawdown,(peak-price)/peak*100);
+      if (i>=n-60) sum60+=price;
+      if (i>=n-20) sum20+=price;
+    }
+    const last=closes[n-1];
+    return {drawdown,ma20:sum20/20,ma60:sum60/60,
+      r20:(last/closes[n-21]-1)*100,r60:(last/closes[n-61]-1)*100};
+  }
+  function screen(quotes,factors,history) {
+    const qualified=[];
+    let covered=0;
+    for (const q of quotes) {
+      const f=factors.data[q.id];
+      if (!f || !f.industry || !q.name || /ST|退|停牌|^[NC]/i.test(q.name.replace(/\s/g,''))) continue;
+      if (![q.price,q.amount,q.pe,q.pct,f.rev,f.profit,f.roe,f.flowTTM].every(finite)) continue;
+      if (q.amount<1e8 || q.pe<=0 || q.pe>80 || q.pct>=9.5 ||
+          f.rev<10 || f.profit<15 || f.roe<=0 || f.flowTTM<=0) continue;
+      const closes=history[q.id], t=trend(closes);
+      if (!t || closes[closes.length-1]!==q.price) continue;
+      covered++;
+      if (t.drawdown>50 || t.r60<=0 || t.r60>80 || t.r20>30 ||
+          !(q.price>t.ma20 && t.ma20>t.ma60)) continue;
+      // Cap growth and momentum contributions so outliers cannot dominate.
+      const score=20*scale(f.rev,40)+20*scale(f.profit,60)
+        +20*scale(t.r60,40)+15*scale(t.r20,15)
+        +15*(1-t.drawdown/50)+10*(1-q.pe/80);
+      qualified.push({id:q.id,industry:f.industry,rev:f.rev,profit:f.profit,
+        pe:q.pe,score,amount:q.amount,...t});
+    }
+    qualified.sort((a,b)=>b.score-a.score || b.amount-a.amount || a.id.localeCompare(b.id));
+    const picks=[],industries=new Set();
+    for(const row of qualified) {
+      if(industries.has(row.industry))continue;
+      industries.add(row.industry);
+      picks.push(row);
+      if(picks.length===3)break;
+    }
+    return {picks,count:qualified.length,covered};
+  }
+  function horizon(date) {
+    const d=new Date(date+'T00:00:00Z');
+    const last=new Date(Date.UTC(d.getUTCFullYear(),d.getUTCMonth()+7,0));
+    last.setUTCDate(Math.min(last.getUTCDate(),d.getUTCDate()));
+    return last.toISOString().slice(0,10);
+  }
+  root.Beginner=Object.freeze({trend,screen,horizon});
+})(globalThis);
