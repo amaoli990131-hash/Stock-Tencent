@@ -2,6 +2,8 @@ package cn.investdesk.mobile;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
@@ -9,19 +11,20 @@ import android.content.pm.PackageManager;
 import android.content.pm.Signature;
 import android.net.Uri;
 import android.os.Build;
+import android.view.View;
 import android.widget.CheckBox;
 import android.widget.FrameLayout;
+import android.widget.ProgressBar;
+import android.widget.TextView;
 import android.widget.Toast;
 import java.io.File;
 import java.io.IOException;
 import java.io.InterruptedIOException;
-import java.net.SocketTimeoutException;
-import java.net.UnknownHostException;
 import java.util.Arrays;
-import java.util.Locale;
-import javax.net.ssl.SSLException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import static cn.investdesk.mobile.UpdateStatus.PackageError;
+import static cn.investdesk.mobile.UpdateStatus.mb;
 
 final class AppUpdates {
     private final Activity activity;
@@ -107,6 +110,13 @@ final class AppUpdates {
     }
 
     private void showResult(UpdateRelease release, Exception failure) {
+        if (failure != null) {
+            UpdateStatus status = new UpdateStatus(installed.versionName, null, 0);
+            dialog = failureDialog("无法检查更新", status, failure, "请稍后重试，也可打开 GitHub 发布页。")
+                .setNeutralButton("发布页", (d,w) -> openBrowser(UpdateRelease.RELEASES))
+                .setPositiveButton("重试", (d,w) -> check(false)).show();
+            return;
+        }
         CheckBox daily = new CheckBox(activity);
         daily.setText("打开应用时自动检查更新（每 24 小时一次）");
         daily.setChecked(prefs.getBoolean("daily", false));
@@ -118,12 +128,7 @@ final class AppUpdates {
         options.addView(daily);
         AlertDialog.Builder builder = new AlertDialog.Builder(activity).setView(options);
         String current = "当前版本 " + installed.versionName;
-        if (failure != null) {
-            builder.setTitle("暂时无法检查更新")
-                .setMessage(current + "\n" + networkMessage(failure))
-                .setNeutralButton("发布页", (d,w) -> openBrowser(UpdateRelease.RELEASES))
-                .setNegativeButton("关闭", null).setPositiveButton("重试", (d, w) -> check(false));
-        } else if (release == null) {
+        if (release == null) {
             builder.setTitle("暂无新版本").setMessage(current + " · 已检查 GitHub 正式版")
                 .setPositiveButton("完成", null);
         } else {
@@ -139,12 +144,9 @@ final class AppUpdates {
         dialog = builder.show();
     }
 
-    private static String mb(long bytes) {
-        return String.format(Locale.ROOT, "%.1f", bytes / 1048576.0);
-    }
-
     private File partial(UpdateRelease release) {
-        return new File(activity.getCacheDir(), "update-" + release.digest.substring(7) + ".part");
+        // Some package parsers require an APK suffix. Only UpdateProvider.apk() is shared.
+        return new File(activity.getCacheDir(), "update-" + release.digest.substring(7) + ".part.apk");
     }
 
     private void openBrowser(String address) {
@@ -152,21 +154,32 @@ final class AppUpdates {
             activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(address))
                 .addCategory(Intent.CATEGORY_BROWSABLE));
         } catch (RuntimeException unavailable) {
-            dialog = new AlertDialog.Builder(activity).setTitle("无法打开浏览器")
-                .setMessage("请在电脑上从 GitHub 发布页下载 APK，传到手机覆盖安装。\n" + UpdateRelease.RELEASES)
-                .setPositiveButton("关闭", null).show();
+            UpdateStatus status = new UpdateStatus(installed.versionName, null, 0);
+            status.stage = "打开浏览器";
+            dialog = failureDialog("无法打开浏览器", status, unavailable,
+                "可在电脑上从 GitHub 发布页下载 APK，传到手机覆盖安装。\n" + UpdateRelease.RELEASES).show();
         }
     }
 
-    private static String networkMessage(Exception error) {
-        if (error instanceof SocketTimeoutException) return "连接 GitHub 超时，请换个网络再试。";
-        if (error instanceof UnknownHostException) return "无法解析 GitHub 下载地址，请检查网络。";
-        if (error instanceof SSLException) return "无法建立安全连接，请检查系统时间和网络。";
-        if (error instanceof UpdateRelease.HttpError) {
-            UpdateRelease.HttpError http = (UpdateRelease.HttpError) error;
-            return http.host + " 返回 HTTP " + http.code + "，请稍后重试。";
-        }
-        return "无法从 GitHub 获取完整数据，请更换网络或稍后重试。";
+    private AlertDialog.Builder failureDialog(String title, UpdateStatus status, Exception error, String hint) {
+        View view = activity.getLayoutInflater().inflate(R.layout.update_failure, null);
+        TextView explanation = view.findViewById(R.id.update_explanation);
+        TextView details = view.findViewById(R.id.update_details);
+        String reason = status.reason(error);
+        String report = status.details(error, Build.VERSION.SDK_INT);
+        explanation.setText(reason + "\n" + hint);
+        details.setText(report);
+        view.findViewById(R.id.copy_update_error).setOnClickListener(button -> {
+            try {
+                ClipboardManager clipboard = activity.getSystemService(ClipboardManager.class);
+                clipboard.setPrimaryClip(ClipData.newPlainText("投研台更新", reason + "\n" + report));
+                if (Build.VERSION.SDK_INT < 33)
+                    Toast.makeText(activity, "错误详情已复制", Toast.LENGTH_SHORT).show();
+            } catch (RuntimeException blocked) {
+                Toast.makeText(activity, "无法复制，可截屏保留详情。", Toast.LENGTH_SHORT).show();
+            }
+        });
+        return new AlertDialog.Builder(activity).setTitle(title).setView(view).setNegativeButton("关闭", null);
     }
 
     private void download(UpdateRelease release) {
@@ -174,41 +187,71 @@ final class AppUpdates {
         silent = false;
         pausedDownload = false;
         File temp = partial(release);
-        dialog = new AlertDialog.Builder(activity).setTitle("更新至 " + release.version)
-            .setMessage("正在连接 GitHub…").setCancelable(false)
+        UpdateStatus status = new UpdateStatus(installed.versionName, release.version, release.size);
+        View view = activity.getLayoutInflater().inflate(R.layout.update_progress, null);
+        ProgressBar bar = view.findViewById(R.id.update_bar);
+        TextView percentLabel = view.findViewById(R.id.update_percent);
+        TextView stageLabel = view.findViewById(R.id.update_stage);
+        TextView bytesLabel = view.findViewById(R.id.update_bytes);
+        status.received = Math.min(temp.length(), release.size);
+        bar.setProgress(status.percent());
+        percentLabel.setText(status.percent() + "%");
+        stageLabel.setText("正在连接 GitHub");
+        bytesLabel.setText(status.volume());
+        AlertDialog progressDialog = new AlertDialog.Builder(activity).setTitle("更新至 " + release.version)
+            .setView(view).setCancelable(false)
             .setNegativeButton("暂停", (d,w) -> pausedDownload = true).show();
+        dialog = progressDialog;
         worker.execute(() -> {
             try {
-                File[] old = activity.getCacheDir().listFiles((dir, name) -> name.matches("update-[0-9a-f]{64}\\.part"));
+                File[] old = activity.getCacheDir().listFiles((dir, name) -> name.matches("update-[0-9a-f]{64}\\.part(?:\\.apk)?"));
                 if (old != null) for (File f : old) if (!f.equals(temp)) f.delete();
                 release.download(temp, new UpdateRelease.Progress() {
                     private int last = -1;
                     @Override public void update(int attempt, long received) throws InterruptedIOException {
                         if (pausedDownload) throw new InterruptedIOException();
-                        int percent = (int)(received * 100 / release.size);
-                        int step = attempt * 101 + percent;
+                        boolean connecting = status.attempt != attempt && received < release.size;
+                        status.transfer(attempt, received);
+                        if (connecting) status.stage = "连接下载地址";
+                        int percent = status.percent();
+                        int step = (attempt * 101 + percent) * 2 + (connecting ? 1 : 0);
                         if (last == step) return;
                         last = step;
-                        String stage = attempt == 2 ? "正在使用 GitHub 备用地址" : attempt == 3 ? "正在重试" : "正在下载";
-                        String message = received == release.size ? "正在校验安装包和签名…"
-                            : stage + " · " + percent + "%\n" + mb(received) + " / " + mb(release.size) + " MB";
+                        String message = received == release.size ? "正在校验文件完整性"
+                            : attempt == 4 ? "重新完整下载" : attempt == 3 ? "正在重试下载"
+                            : attempt == 2 ? "使用 GitHub 备用地址"
+                            : connecting ? "正在连接 GitHub" : "正在下载";
+                        String volume = status.volume();
                         activity.runOnUiThread(() -> {
-                            if (!closed && !pausedDownload && dialog != null) dialog.setMessage(message);
+                            if (closed || pausedDownload || dialog != progressDialog) return;
+                            bar.setProgress(percent);
+                            percentLabel.setText(percent + "%");
+                            stageLabel.setText(message);
+                            bytesLabel.setText(volume);
                         });
                     }
                 });
-                if (!pausedDownload) verify(temp, release.version);
+                if (!pausedDownload) {
+                    status.stage = "校验应用信息";
+                    activity.runOnUiThread(() -> {
+                        if (closed || pausedDownload || dialog != progressDialog) return;
+                        stageLabel.setText("正在校验版本和签名");
+                        progressDialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(false);
+                    });
+                    verify(temp, release.version);
+                }
                 finish(() -> {
                     if (pausedDownload) reportPause();
-                    else if (!temp.renameTo(UpdateProvider.apk(activity)))
-                        downloadError(release, temp, new UpdateRelease.StorageError());
-                    else install();
+                    else if (!temp.renameTo(UpdateProvider.apk(activity))) {
+                        status.stage = "保存安装包";
+                        downloadError(release, temp, status, new UpdateRelease.StorageError());
+                    } else install(status);
                 });
             } catch (Exception e) {
-                if (e instanceof PackageError || e instanceof UpdateRelease.InvalidDownload) temp.delete();
+                if ("校验应用信息".equals(status.stage) || e instanceof UpdateRelease.InvalidDownload) temp.delete();
                 finish(() -> {
                     if (pausedDownload) reportPause();
-                    else downloadError(release, temp, e);
+                    else downloadError(release, temp, status, e);
                 });
             }
         });
@@ -218,28 +261,23 @@ final class AppUpdates {
         Toast.makeText(activity, "已暂停。点“检查更新”可继续下载。", Toast.LENGTH_SHORT).show();
     }
 
-    private void downloadError(UpdateRelease release, File temp, Exception e) {
-        AlertDialog.Builder builder = new AlertDialog.Builder(activity).setNegativeButton("关闭", null);
-        if (e instanceof PackageError || e instanceof UpdateRelease.InvalidDownload) {
-            builder.setTitle("已停止更新")
-                .setMessage((e instanceof PackageError ? e.getMessage() : "下载来源或文件完整性校验未通过。")
-                    + "\n当前版本和记录已保留，请勿卸载。")
+    private void downloadError(UpdateRelease release, File temp, UpdateStatus status, Exception e) {
+        AlertDialog.Builder builder;
+        if ("校验应用信息".equals(status.stage) || e instanceof UpdateRelease.InvalidDownload) {
+            builder = failureDialog("已停止更新", status, e, "当前版本和记录已保留。请勿卸载旧版。")
                 .setPositiveButton("重新检查", (d,w) -> check(false));
         } else if (e instanceof UpdateRelease.StorageError) {
-            builder.setTitle("无法保存安装包").setMessage("请检查手机剩余空间，保留原应用和数据后重试。")
+            builder = failureDialog("无法保存安装包", status, e, "请检查手机剩余空间后重试。")
                 .setPositiveButton("重试", (d,w) -> download(release));
         } else {
             long saved = temp.length();
-            builder.setTitle("下载中断").setMessage(networkMessage(e) + (saved > 0
-                ? "\n已保留 " + mb(saved) + " / " + mb(release.size) + " MB，可继续下载。" : ""))
+            String hint = saved > 0 ? "已保留 " + mb(saved) + " MB，可稍后继续下载。"
+                : "可更换网络重试，或用浏览器下载后覆盖安装。";
+            builder = failureDialog("下载中断", status, e, hint)
                 .setNeutralButton("浏览器下载", (d,w) -> openBrowser(release.url))
                 .setPositiveButton(saved > 0 ? "继续下载" : "重试", (d,w) -> download(release));
         }
         dialog = builder.show();
-    }
-
-    private static final class PackageError extends IOException {
-        PackageError(String message) { super(message); }
     }
 
     @SuppressWarnings("deprecation")
@@ -255,18 +293,22 @@ final class AppUpdates {
 
     @SuppressWarnings("deprecation")
     private void verify(File file, String version) throws IOException {
-        PackageInfo apk = packages.getPackageArchiveInfo(file.getPath(), signatureFlags());
+        // Older Android archive parsers only collect certificates when GET_SIGNATURES
+        // is also set. Still require and compare the current signers on API 28+.
+        PackageInfo apk = packages.getPackageArchiveInfo(file.getPath(), signatureFlags() | PackageManager.GET_SIGNATURES);
         if (apk == null) throw new PackageError("系统无法解析安装包。");
-        if (!installed.packageName.equals(apk.packageName) || !version.equals(apk.versionName)
-            || (Build.VERSION.SDK_INT >= 28 ? apk.getLongVersionCode() <= installed.getLongVersionCode()
-                                          : apk.versionCode <= installed.versionCode))
-            throw new PackageError("应用包名或版本号不匹配。");
+        if (!installed.packageName.equals(apk.packageName)) throw new PackageError("安装包的应用标识与投研台不一致。");
+        if (!version.equals(apk.versionName)) throw new PackageError("安装包版本与发布版本不符。");
+        if (Build.VERSION.SDK_INT >= 28 ? apk.getLongVersionCode() <= installed.getLongVersionCode()
+                                        : apk.versionCode <= installed.versionCode)
+            throw new PackageError("安装包的版本号未高于当前版本。");
         Signature[] local = signers(installed), remote = signers(apk);
-        if (local == null || local.length == 0 || !Arrays.equals(local, remote))
-            throw new PackageError("无法确认安装包与当前应用的签名一致。");
+        if (local == null || local.length == 0) throw new PackageError("无法读取已安装应用的签名。");
+        if (remote == null || remote.length == 0) throw new PackageError("无法读取新版安装包的签名。");
+        if (!Arrays.equals(local, remote)) throw new PackageError("新版安装包与当前应用签名不一致。");
     }
 
-    private void install() {
+    private void install(UpdateStatus status) {
         // Android handles source approval and the final user confirmation.
         Intent intent = new Intent(Intent.ACTION_VIEW)
             .setDataAndType(UpdateProvider.uri(activity), UpdateProvider.MIME)
@@ -274,8 +316,8 @@ final class AppUpdates {
         try {
             activity.startActivity(intent);
         } catch (RuntimeException e) {
-            dialog = new AlertDialog.Builder(activity).setTitle("无法打开系统安装器")
-                .setMessage("请检查设备是否允许投研台安装应用。").setPositiveButton("关闭", null).show();
+            status.stage = "打开系统安装器";
+            dialog = failureDialog("无法打开系统安装器", status, e, "请检查设备是否允许投研台安装应用。").show();
         }
     }
 }

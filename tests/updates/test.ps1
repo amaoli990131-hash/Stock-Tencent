@@ -13,7 +13,10 @@ if ((Get-FileHash -LiteralPath $jar -Algorithm SHA256).Hash -ne 'DFB7BAE2F404CFE
     throw 'Unexpected android-json dependency checksum'
 }
 $source = Join-Path $PSScriptRoot '..\..\app\src\main\java\cn\investdesk\mobile\UpdateRelease.java'
-& "$bin\javac.exe" -encoding UTF-8 -Xlint:-options --release 8 -cp $jar -d $build $source "$PSScriptRoot\UpdateReleaseTest.java"
+$status = Join-Path $PSScriptRoot '..\..\app\src\main\java\cn\investdesk\mobile\UpdateStatus.java'
+& "$bin\javac.exe" -encoding UTF-8 -Xlint:-options --release 8 -cp $jar -d $build $source $status "$PSScriptRoot\UpdateReleaseTest.java" "$PSScriptRoot\UpdateStatusTest.java"
 if ($LASTEXITCODE -ne 0) { throw 'Compilation failed' }
 & "$bin\java.exe" -cp "$build;$jar" cn.investdesk.mobile.UpdateReleaseTest $build
 if ($LASTEXITCODE -ne 0) { throw 'UpdateReleaseTest failed' }
+& "$bin\java.exe" -cp "$build;$jar" cn.investdesk.mobile.UpdateStatusTest
+if ($LASTEXITCODE -ne 0) { throw 'UpdateStatusTest failed' }

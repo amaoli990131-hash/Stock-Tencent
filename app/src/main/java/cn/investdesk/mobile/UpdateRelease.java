@@ -9,12 +9,17 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
+import java.net.ConnectException;
+import java.net.MalformedURLException;
+import java.net.SocketException;
 import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Locale;
+import javax.net.ssl.SSLException;
 
 /** Only stable GitHub releases of this project, with an exact versioned asset name. */
 final class UpdateRelease {
@@ -44,16 +49,77 @@ final class UpdateRelease {
         }
     }
 
+    private static boolean trusted(String host) {
+        return "github.com".equals(host) || "api.github.com".equals(host)
+            || "release-assets.githubusercontent.com".equals(host)
+            || "objects.githubusercontent.com".equals(host)
+            || "github-releases.githubusercontent.com".equals(host);
+    }
+
+    // Retain the original exception class for pause handling and diagnostics.
+    // Never extract hostnames or text from raw exceptions (signed URLs, paths).
+    private static final class Endpoint extends Exception {
+        final String name;
+        Endpoint(String host) { name = host; }
+    }
+
+    private static IOException at(IOException e, String host) {
+        if (trusted(host) && !(e instanceof HttpError || e instanceof StorageError))
+            e.addSuppressed(new Endpoint(host));
+        return e;
+    }
+
+    static String host(Throwable e) {
+        if (e == null) return null;
+        if (e instanceof HttpError) {
+            String host = ((HttpError)e).host;
+            return trusted(host) ? host : null;
+        }
+        for (Throwable note : e.getSuppressed())
+            if (note instanceof Endpoint) return ((Endpoint)note).name;
+        return null;
+    }
+
+    static String reason(Throwable e) {
+        if (e instanceof StorageError) return "无法读写安装包缓存";
+        if (e instanceof HttpError) {
+            int status = ((HttpError)e).code;
+            return status >= 100 && status < 600 ? "GitHub 返回 HTTP " + status : "GitHub 响应无效";
+        }
+        if (e instanceof InvalidDownload) {
+            if ("Wrong APK digest".equals(e.getMessage())) return "安装包 SHA-256 校验失败";
+            if ("Invalid Content-Range".equals(e.getMessage())) return "服务器返回的下载区间不匹配";
+            if ("Oversized APK".equals(e.getMessage())) return "安装包超出发布大小";
+            if ("Unexpected download source".equals(e.getMessage())) return "下载地址未通过安全检查";
+            if ("Unexpected asset response".equals(e.getMessage())) return "下载地址返回了网页或文本，未收到 APK 文件";
+            if ("Too many redirects".equals(e.getMessage())) return "GitHub 下载链接重定向次数过多";
+            if ("Missing APK".equals(e.getMessage())) return "正式版缺少对应的 APK 附件";
+            if ("No latest release".equals(e.getMessage())) return "未找到最新正式版";
+            if ("Oversized metadata".equals(e.getMessage())) return "版本信息超过大小限制";
+            if ("Invalid asset ID".equals(e.getMessage())) return "GitHub 附件编号无效";
+            if ("Invalid asset metadata".equals(e.getMessage())) return "安装包大小或 SHA-256 信息无效";
+            return "更新数据不符合预期";
+        }
+        if (e instanceof SocketTimeoutException) return "连接超时";
+        if (e instanceof UnknownHostException) return "无法解析 GitHub 地址";
+        if (e instanceof SSLException) return "无法建立安全连接";
+        if (e instanceof ConnectException) return "无法连接 GitHub";
+        if (e instanceof SocketException) return "网络连接中断";
+        if (e instanceof org.json.JSONException) return "版本信息格式无效";
+        if (e instanceof IOException && host(e) != null) return "未收到完整数据";
+        return null;
+    }
+
     private UpdateRelease(String version, String url, JSONObject asset) throws Exception {
         this.version = version;
         this.url = url;
         long id = asset.getLong("id");
-        if (id <= 0) throw new IOException("Invalid asset ID");
+        if (id <= 0) throw new InvalidDownload("Invalid asset ID");
         apiAsset = API + "/assets/" + id;
         size = asset.getLong("size");
         digest = asset.getString("digest");
         if (size <= 0 || size > MAX_APK || !digest.matches("sha256:[a-f0-9]{64}"))
-            throw new IOException("Invalid asset metadata");
+            throw new InvalidDownload("Invalid asset metadata");
     }
 
     static boolean newer(String candidate, String current) {
@@ -72,9 +138,11 @@ final class UpdateRelease {
         String data = read(API + "/latest");
         if (data == null) {
             // GitHub also returns 404 if a repository is no longer public.
-            JSONArray recent = new JSONArray(read(API + "?per_page=1"));
+            String list = read(API + "?per_page=1");
+            if (list == null) throw new HttpError(404, "api.github.com");
+            JSONArray recent = new JSONArray(list);
             if (recent.length() == 0 || recent.getJSONObject(0).optBoolean("prerelease")) return null;
-            throw new IOException("No latest release");
+            throw new InvalidDownload("No latest release");
         }
         JSONObject release = new JSONObject(data);
         if (release.getBoolean("draft") || release.getBoolean("prerelease")) return null;
@@ -90,19 +158,40 @@ final class UpdateRelease {
                 return new UpdateRelease(version, url, asset);
             }
         }
-        throw new IOException("Missing APK");
+        throw new InvalidDownload("Missing APK");
+    }
+
+    private static void checkInterrupted() throws InterruptedIOException {
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
+    }
+
+    private static void backoff(int attempt) throws InterruptedIOException {
+        try { Thread.sleep(400L * attempt); }
+        catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+            throw new InterruptedIOException();
+        }
+    }
+
+    private static boolean transientFailure(IOException e) {
+        if (Thread.currentThread().isInterrupted() || e instanceof InvalidDownload || e instanceof StorageError)
+            return false;
+        if (e instanceof HttpError) return ((HttpError)e).code >= 500;
+        return !(e instanceof InterruptedIOException) || e instanceof SocketTimeoutException;
     }
 
     private static HttpURLConnection open(String address, boolean binary, long offset) throws IOException {
         URL url = new URL(address);
         for (int i = 0; i < 5; i++) {
+            checkInterrupted();
             String host = url.getHost();
             if (!"https".equals(url.getProtocol()) || url.getUserInfo() != null ||
-                (url.getPort() != -1 && url.getPort() != 443) ||
-                !(host.equals("github.com") || host.equals("api.github.com") || host.endsWith(".githubusercontent.com")))
+                (url.getPort() != -1 && url.getPort() != 443) || !trusted(host))
                 throw new InvalidDownload("Unexpected download source");
-            HttpURLConnection c = (HttpURLConnection) url.openConnection();
-            c.setConnectTimeout(15000);
+            HttpURLConnection c;
+            try { c = (HttpURLConnection) url.openConnection(); }
+            catch (IOException e) { throw at(e, host); }
+            c.setConnectTimeout(binary ? 15000 : 10000);
             c.setReadTimeout(binary ? 45000 : 15000);
             c.setUseCaches(false);
             c.setInstanceFollowRedirects(false);
@@ -116,31 +205,51 @@ final class UpdateRelease {
                 int status = c.getResponseCode();
                 if (status == 200 || (binary ? status == 206 : status == 404)) return c;
                 String next = c.getHeaderField("Location");
-                if (status < 300 || status >= 400 || next == null) throw new HttpError(status, host);
-                url = new URL(url, next);
+                if ((status != 301 && status != 302 && status != 303 && status != 307 && status != 308)
+                        || next == null) throw new HttpError(status, host);
+                try { url = new URL(url, next); }
+                catch (MalformedURLException malformed) { throw new InvalidDownload("Unexpected download source"); }
             } catch (IOException e) {
                 c.disconnect();
-                throw e;
+                throw at(e, host);
             }
             c.disconnect();
         }
-        throw new IOException("Too many redirects");
+        throw new InvalidDownload("Too many redirects");
     }
 
     private static String read(String url) throws IOException {
+        try { return readOnce(url); }
+        catch (IOException e) {
+            if (!transientFailure(e)) throw e;
+            backoff(1);
+            return readOnce(url);
+        }
+    }
+
+    private static String readOnce(String url) throws IOException {
         HttpURLConnection c = open(url, false, 0);
         try {
             if (c.getResponseCode() == 404) return null;
+            final int maxBytes = 1024 * 1024;
+            long size = c.getContentLengthLong();
+            if (size > maxBytes) throw new InvalidDownload("Oversized metadata");
+            long start = System.nanoTime();
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] buf = new byte[8192];
             try (InputStream in = c.getInputStream()) {
                 int n;
                 while ((n = in.read(buf)) != -1) {
-                    if (out.size() + n > 1024 * 1024) throw new IOException("Oversized metadata");
+                    checkInterrupted();
+                    if (System.nanoTime() - start > 15000000000L) throw new SocketTimeoutException();
+                    if (out.size() + n > maxBytes) throw new InvalidDownload("Oversized metadata");
                     out.write(buf, 0, n);
                 }
             }
+            if (size >= 0 && out.size() != size) throw new IOException("Incomplete metadata");
             return out.toString("UTF-8");
+        } catch (IOException e) {
+            throw at(e, c.getURL().getHost());
         } finally { c.disconnect(); }
     }
 
@@ -148,34 +257,48 @@ final class UpdateRelease {
         StorageError() { super("Cannot write APK cache"); }
     }
 
+    /** The local prefix cannot be used safely. Only one fresh transfer may follow. */
+    private static final class BadPrefix extends IOException {}
+
+    private static void discard(File file) throws StorageError {
+        if (file.exists() && !file.delete()) throw new StorageError();
+    }
+
     // A partial file belongs to exactly one expected SHA-256. Never install it
     // or expose it via the provider before checking the entire file again.
     void download(File file, Progress progress) throws IOException {
-        if (file.length() > size && !file.delete()) throw new StorageError();
+        if (file.length() > size) discard(file);
         for (int attempt = 1; attempt <= 3; attempt++) {
+            checkInterrupted();
             long offset = file.length();
             progress.update(attempt, offset);
-            if (offset == size) break;
             try {
-                fetch(attempt == 2 ? apiAsset : url, file, offset, attempt, progress);
-                break;
-            } catch (InvalidDownload | StorageError e) {
-                throw e;
+                if (offset == size) verify(file, true);
+                else fetch(attempt == 2 ? apiAsset : url, file, offset, attempt, progress);
+                return;
             } catch (IOException e) {
-                if (attempt == 3 || Thread.currentThread().isInterrupted() ||
-                    (e instanceof InterruptedIOException && !(e instanceof SocketTimeoutException))) throw e;
-                if (e instanceof HttpError && ((HttpError)e).code == 416 && file.exists()
-                        && !file.delete()) throw new StorageError();
-                try { Thread.sleep(500L * attempt); }
-                catch (InterruptedException stopped) {
-                    Thread.currentThread().interrupt();
-                    throw new InterruptedIOException();
+                checkInterrupted();
+                int code = e instanceof HttpError ? ((HttpError)e).code : 0;
+                if (e instanceof BadPrefix || (code == 416 && offset > 0)) {
+                    discard(file);
+                    progress.update(4, 0);
+                    fetch(apiAsset, file, 0, 4, progress);
+                    return;
                 }
+                // A direct link may fail while the independent asset endpoint works.
+                // Do not repeat a rejected client request or hammer a rate limit.
+                boolean alternative = attempt == 1 && code >= 400 && code < 500 && code != 429 && code != 416;
+                if (attempt == 3 || !(alternative || transientFailure(e))) throw e;
+                backoff(attempt);
             }
         }
+    }
+
+    private void verify(File file, boolean usedPrefix) throws IOException {
         if (file.length() != size) throw new IOException("Incomplete APK");
         if (!digest.equals(sha256(file))) {
-            if (!file.delete()) throw new StorageError();
+            if (usedPrefix) throw new BadPrefix();
+            discard(file);
             throw new InvalidDownload("Wrong APK digest");
         }
     }
@@ -183,20 +306,30 @@ final class UpdateRelease {
     private void fetch(String address, File file, long offset, int attempt, Progress progress) throws IOException {
         HttpURLConnection c = open(address, true, offset);
         try {
-            boolean resume = c.getResponseCode() == 206;
-            if (resume) {
+            boolean partial = c.getResponseCode() == 206;
+            boolean resume = partial && offset > 0;
+            if (partial) {
                 String expected = "bytes " + offset + "-" + (size - 1) + "/" + size;
-                if (!expected.equals(c.getHeaderField("Content-Range")))
+                if (!expected.equals(c.getHeaderField("Content-Range"))) {
+                    if (resume) throw new BadPrefix();
                     throw new InvalidDownload("Invalid Content-Range");
+                }
             } else {
                 // A full response to a Range request must replace, never extend, the prefix.
                 offset = 0;
             }
             String type = c.getContentType();
             long length = c.getContentLengthLong();
-            if (length > size - offset || (type != null && (type.startsWith("text/") || type.contains("json"))))
-                throw new IOException("Unexpected asset response");
-            if (file.getParentFile().getUsableSpace() < size - file.length()) throw new StorageError();
+            if (partial && length >= 0 && length != size - offset) {
+                if (resume) throw new BadPrefix();
+                throw new InvalidDownload("Invalid Content-Range");
+            }
+            if (length > size - offset) throw new InvalidDownload("Oversized APK");
+            if (type != null) {
+                type = type.toLowerCase(Locale.ROOT);
+                if (type.startsWith("text/") || type.contains("json")) throw new InvalidDownload("Unexpected asset response");
+            }
+            if (file.getAbsoluteFile().getParentFile().getUsableSpace() < size - file.length()) throw new StorageError();
             // A pause while connecting should not truncate an existing prefix.
             progress.update(attempt, offset);
             try (InputStream in = c.getInputStream(); FileOutputStream out = openFile(file, resume)) {
@@ -212,6 +345,9 @@ final class UpdateRelease {
                 }
             }
             if (offset != size) throw new IOException("Incomplete APK");
+            verify(file, resume);
+        } catch (IOException e) {
+            throw at(e, c.getURL().getHost());
         } finally { c.disconnect(); }
     }
 
@@ -227,7 +363,14 @@ final class UpdateRelease {
         byte[] buf = new byte[65536];
         try (InputStream input = new FileInputStream(file)) {
             int n;
-            while ((n = input.read(buf)) != -1) hash.update(buf, 0, n);
+            while ((n = input.read(buf)) != -1) {
+                checkInterrupted();
+                hash.update(buf, 0, n);
+            }
+        } catch (InterruptedIOException e) {
+            throw e;
+        } catch (IOException failure) {
+            throw new StorageError();
         }
         StringBuilder hex = new StringBuilder("sha256:");
         for (byte b : hash.digest()) hex.append(String.format(Locale.ROOT, "%02x", b & 255));

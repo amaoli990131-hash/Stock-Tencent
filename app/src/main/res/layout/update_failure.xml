@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content">
+    <LinearLayout
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:paddingHorizontal="24dp" android:paddingTop="14dp"
+        android:orientation="vertical">
+        <TextView android:id="@+id/update_explanation"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:lineSpacingExtra="3dp" android:textColor="#302E3D" android:textSize="16sp"/>
+        <TextView android:id="@+id/update_details"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="12dp" android:padding="12dp"
+            android:background="#F5F3FC" android:textColor="#504C62"
+            android:lineSpacingExtra="3dp" android:textSize="13sp" android:textIsSelectable="true"/>
+        <Button android:id="@+id/copy_update_error" style="?android:attr/borderlessButtonStyle"
+            android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:minHeight="48dp" android:layout_gravity="end"
+            android:textColor="#5942B7" android:text="@string/copy_update_error"/>
+    </LinearLayout>
+</ScrollView>
