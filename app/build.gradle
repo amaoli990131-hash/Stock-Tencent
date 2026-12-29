@@ -1,0 +1,28 @@
+apply plugin: 'com.android.application'
+android {
+    namespace 'cn.investdesk.mobile'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'cn.investdesk.mobile'
+        minSdk 26
+        targetSdk 36
+        versionCode 2
+        versionName '1.1.0'
+        resourceConfigurations += ['zh']
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+    if (System.getenv("INVEST_STORE")) {
+        signingConfigs {
+            personal {
+                storeFile file(System.getenv("INVEST_STORE"))
+                storePassword System.getenv("INVEST_PASS")
+                keyAlias "investdesk"
+                keyPassword System.getenv("INVEST_PASS")
+            }
+        }
+        buildTypes.release.signingConfig = signingConfigs.personal
+    }
+}
