@@ -80,10 +80,10 @@ async function syncDirectory(){
     const pack=await fetchJSON('/universe.json');
     if(validDir(pack))acceptDir(pack);
   }
-  if(dir.date!==date||get('checked','')!==date){
+  if(dir.date!==date){
     const remote=await fetchJSON('/directory');
     if(validDir(remote)&&remote.date<=date&&(!dir.date||remote.date>=dir.date)&&Object.keys(remote.stocks).length>total()*.98){
-      acceptDir(remote);put('checked',date);
+      acceptDir(remote);
     }
   }
   if(!validDir(dir))throw Error('名单不可用');
@@ -115,6 +115,11 @@ async function scan(){
     }else{
       rows=data.quotes;
       quotes=Object.fromEntries(rows.map(q=>[q.id,q]));
+      const snapshot=state();
+      if(snapshot.ok&&snapshot.state==='closed'){
+        const t=snapshot.time;
+        Series.saveClose(rows,t.slice(0,4)+'-'+t.slice(4,6)+'-'+t.slice(6,8));
+      }
       for(const q of rows){if(extras[q.id]&&q.time>=extras[q.id].time)delete extras[q.id];names[q.id]=q.name}
     }
   }catch(e){failure='暂时无法同步沪深名单或行情，请检查网络。';rows=[];quotes={}}
@@ -150,8 +155,8 @@ function infoBar(s){
   const current=s.ok&&s.state==='live';
   return `<div class="stamp"><span class="dot ${current?'live':''}"></span>${s.issue?'暂停排名':busy&&!rows.length?'扫描中':s.label}<span class="time">${s.time?stamp(s.time):''}</span></div>`;
 }
-function top(title,lead=logo){
-  return `<div class="top">${lead}<b>${title}</b><div class="push"></div>${tool('search','search','搜索股票')}${tool('refresh','refresh','刷新行情')}</div>`;
+function top(title,lead=logo,extra=''){
+  return `<div class="top">${lead}<b>${title}</b><div class="push"></div>${extra}${tool('search','search','搜索股票')}${tool('refresh','refresh','刷新行情')}</div>`;
 }
 function indices(){
   return `<div class="indices">${Object.entries(baseIndex).map(([id,name])=>{
@@ -180,10 +185,10 @@ function home(){
   const recap=s.state==='closed'||s.state==='break';
   const section=s.issue?empty('本轮暂停排名',s.issue,listButton('refresh','重新扫描')):!s.ok?
     `<div class="loading"><i></i><b>正在扫描沪深 A 股</b><p>${total()?'核对 '+total()+' 只股票的报价和时间':'同步交易所股票名单'}</p></div>`:
-    studio.error()?empty('策略暂未出榜',escape(studio.error()),listButton('refresh','重试')):
+    studio.error()?empty('策略暂未出榜',escape(studio.error()),listButton('retryStrategy','重试')):
     studio.progress()?'<div class="loading"><i></i><b id="strategy-progress">'+escape(studio.progress())+'</b><p>请保持页面打开，等待全量计算。</p></div>':
     picks.length?picks.map(rankCard).join(''):empty('暂无符合条件的股票','试试其他策略，或稍后再看。');
-  return `<header class="hero">${top('投研台')}${infoBar(s)}
+  return `<header class="hero">${top('投研台',logo,'<a class="checkUpdate" href="/check-update">检查更新</a>')}${infoBar(s)}
     <h1>${recap?'选股回顾':'今日荐股'} <span class="topten">Top 10</span></h1>
     <div class="summary">${s.ok?'沪深 A 股 · 已扫描 '+received.toLocaleString('en-US')+' 只':'沪深 A 股 · 全市场'}</div>
     ${wave}${indices()}</header>
@@ -344,7 +349,7 @@ function showRules(){
     <button class="switch" data-do="auto">盘中每分钟自动更新<i class="${auto?'on':''}"></i></button>
     <p>全市场扫描耗流量，建议连 Wi-Fi 使用。仅在前台首页和行情页自动扫描全市场。关闭后可点右上角刷新。休市不持续轮询。</p>
     <h3>数据与隐私</h3><p>名单来自沪深交易所，全市场行情来自腾讯。日线来自腾讯、搜狐等，财务、公告和历史极值名单来自东方财富，使用公开接口，可能延迟或不可用。查询会向数据源发送证券代码。自选、持仓金额和笔记保存在本机，卸载后清除。</p>
-    <p>投研台 Android 1.1 · 仅供个人研究。规则未经收益回测，无法保证收益。</p>`);
+    <p>投研台 Android · 仅供个人研究。规则未经收益回测，无法保证收益。</p>`);
 }
 function results(){
   const term=query.trim().toUpperCase();
@@ -391,6 +396,7 @@ function action(act){
     case 'diary':diaryTab=a;render();break;
 
     case 'refresh':refresh();break;
+    case 'retryStrategy':if(state().ok){studio.update(rows,state(),true);render()}else refresh();break;
     case 'auto':auto=!auto;put('auto',auto);render();showRules();if(auto)resume();break;
     case 'rules':showRules();break;
     case 'search':query='';search();break;

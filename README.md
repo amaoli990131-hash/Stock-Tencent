@@ -4,12 +4,18 @@
 
 ## 安装与使用
 
-1. 只需将 `InvestDesk-1.1.0.apk` 传到手机，用系统文件管理器打开并安装。支持 Android 8.0 及以上系统，需使用较新的 Android 系统 WebView。手机若有应用安装限制，请遵循系统或设备管理方的要求。
+1. 将 `InvestDesk-1.1.1.apk` 传到手机，用系统文件管理器打开并安装。支持 Android 8.0 及以上系统，需使用较新的 Android 系统 WebView。手机若有应用安装限制，请遵循系统或设备管理方的要求。
 2. 连接网络，打开“投研台”。首页会显示扫描状态、报价时间和沪深 A 股数量。首次打开可能要多等几秒。全市场行情耗流量，建议连接 Wi-Fi。
 3. 首页默认“质量成长”。可直接切换低估值蓝筹、质量成长、现金奶牛和低估值高股息。点右侧“策略库”或底部“策略”选择现成策略，点左上方的当前策略名进入预设详情。前 10 名按当前条件计算，符合条件的股票不足 10 只时按实际数量展示。
 4. 小图表示最近约 20 个交易日的收盘走势，盘中当日点可能随最新报价变化。右边的百分比是当日涨跌幅，两者颜色可能不同。点“选股规则”可以查看计分方法和关闭每分钟更新。
 5. 点股票查看入选依据、风险、日 K 线、均线、成交量、MACD 和财报摘要。点星号收藏，在“自选”页查看。支持按简称或代码搜索沪深 A 股、内置指数和部分 ETF。
 6. “记持仓”用于手工登记数量和成本，盈亏估算不含费用。“写笔记”可保存观察计划或复盘。记录仅保存在本机，清除应用数据或卸载会丢失。
+
+## 更新应用
+
+1.1.0 首次升级需手动覆盖安装，保留原应用和本机数据。此后点首页右上角“检查更新”，也可在弹窗勾选每 24 小时自动检查一次。自动检查默认关闭，仅在打开或返回应用时触发。发现正式版后，点“下载更新”，按系统提示确认安装。更新需要访问 GitHub，无法连接时请稍后重试。签名冲突时请保留旧应用，向构建者索取同一签名的新版。
+
+发布新版时，在 `app/build.gradle` 同时增加 versionCode 和三段式 versionName。在同一签名电脑执行 `.\build.ps1`，到 [GitHub Releases](https://github.com/amaoli990131-hash/Stock-Tencent/releases) 创建正式版，标签用 `vX.Y.Z`，附件用 `InvestDesk-X.Y.Z.apk`，设为最新正式版。仅推送源码或标签不会触发更新。客户端核验 GitHub 附件大小、SHA-256、应用 ID、版本名、递增版本号和签名。请勿上传签名材料。
 
 ## 策略选股
 
@@ -38,7 +44,8 @@
 仓库提供源代码、生成脚本和公开的证券代码目录。签名材料、APK、用户记录以及可再生成的财务、事件和日线数据快照均不纳入 Git。直接构建的版本通过网络获取，首次使用技术策略可能需要十多分钟。可在构建前运行 `python tools/history.py` 预置日线，建议在收盘后执行。补齐缺失交易日时请保持前台并连接 Wi-Fi。如数据源限流或数据缺失，稍后重试。
 
 
-- 使用 JDK 17 或 21、Android SDK 36、Gradle 8.14 和 Android Gradle Plugin 8.11.1。应用采用原生 Java 网络层与仅加载内置页面的 WebView，唯一声明的权限是 INTERNET。
+- 建议收盘后使用 `python tools/history.py --binary` 生成快速加载的日线快照。已有当天完整下载缓存时可加 `--pack-only`。同时存在两种快照时优先使用 history.bin。可用 `.\tests\factors\test.ps1 -RefreshAsset` 预置财务数据。应用会复用最近两周已取得的收盘行情，缺失交易日仍需联网。筛选用时从全市场报价就绪后开始，包含本次所需的数据准备和排名，不含打开应用、先前预读和后续小图加载。
+- 使用 JDK 17 或 21、Android SDK 36、Gradle 8.14 和 Android Gradle Plugin 8.11.1。应用采用原生 Java 网络层与仅加载内置页面的 WebView，声明 INTERNET 和 REQUEST_INSTALL_PACKAGES 权限，后者用于请求系统安装已验证的新版。
 - Windows PowerShell 运行 `.\build.ps1` 生成个人签名安装包到 dist。缓存齐备时可用 `.\build.ps1 -Offline`。也可通过 Android Studio 导入项目，或运行 `.\gradlew.bat assembleDebug`。
 - 原签名材料在构建电脑当前用户的 `%LOCALAPPDATA%\InvestDeskMobile\signing`，口令使用 Windows 用户保护。不要公开此目录，注意备份。后续覆盖升级需使用同一签名和应用 ID。源码压缩包不含私钥。
 - `node --test tests/*.test.js` 执行引擎及图表测试。移动端图表交互测试使用 Playwright 与 CHART_CHROME 和 SERIES_CHROME 指定的 Chromium 浏览器。分别运行 tests 下 market、factors、events、extreme 和 daily 目录的 test.ps1 验证网络层，传入 `-Live` 可执行实网测试，需联网。可用 Python 3.10+ 安装 requests、openpyxl 后运行 `python tools/universe.py --check-cninfo` 更新随包目录。

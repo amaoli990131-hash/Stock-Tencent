@@ -19,6 +19,7 @@ window.makeStudio = function({get,put,esc,icon,toast,sheet,close,apply,render,fe
   let draft,section=1,group=0,multi=false,query='',pendingDelete=-1;
   let job=0, message='',error='',results=null,previous=null;
   const snapshots={},inflight={};
+  if (config.keys?.some(isTech)) Series.warm();
   const load=async (type,force=false)=>{
     if(inflight[type])return inflight[type];
     const task=(async()=>{
@@ -41,7 +42,7 @@ window.makeStudio = function({get,put,esc,icon,toast,sheet,close,apply,render,fe
     if(!s.ok||config.classic)return;
     if(previous===rows&&!force)return;
     previous=rows;
-    const ticket=++job, d=config, date=day(s.time);
+    const ticket=++job, d=config, date=day(s.time), started=performance.now();
     const tech=d.keys.some(isTech), news=d.keys.filter(isNews),ex=d.keys.some(isExtreme);
     message=tech?'正在载入全市场日线…':'正在核对财报与行情…';
     error='';results=null;
@@ -53,7 +54,8 @@ window.makeStudio = function({get,put,esc,icon,toast,sheet,close,apply,render,fe
     };
     (async()=>{
       try {
-        const [f,e,x]=await Promise.all([load('factors'),news.length?load('events',force):null,ex?load('extreme',force):null]);
+        const [f,e,x]=await Promise.all([load('factors'),news.length?load('events',force):null,
+          ex?load('extreme',force):null,tech?Series.prepare(rows.map(q=>q.id),date,progress):null]);
         if(job!==ticket)return;
         if(!f?.data||!f.date||f.date>date)throw Error('尚未取得适用的财报，无法进行四维排名。');
         if(today()!==f.fetched&&Date.parse(today())-Date.parse(f.fetched)>7*86400000)
@@ -63,17 +65,14 @@ window.makeStudio = function({get,put,esc,icon,toast,sheet,close,apply,render,fe
           if(!e?.dates?.[k]||!e?.rules?.[k]||e.errors?.[k]||Date.parse(date)-Date.parse(e.dates[k])>7*86400000)
             throw Error(rule[k].name+' 的事件数据缺失或已过期，请稍后重试。');
         }
-        if(tech){
-          await Series.prepare(rows.map(q=>q.id),date,progress);
-          if(job!==ticket)return;
-        }
         const input=Engine.eligible(rows);
         if(input.length<rows.length*.95)throw Error('部分报价已过期，请刷新行情。');
         progress('正在计算四维分数和全量命中…');
-        const history=tech?Series.current(input):null;
+        const history=tech?Series.current(input,d.keys.filter(isTech).every(k=>k.includes('macd'))):null;
         if(tech&&Object.keys(history).length<input.length*.99)throw Error('技术指标的价量覆盖不足，请刷新行情。');
         const data=Strategy.run(input,d,f,e,history,x);
-        results={...data,date,finDate:f.date,fetched:f.fetched,news:news.map(k=>rule[k].name+' '+e.dates[k])};
+        results={...data,date,finDate:f.date,fetched:f.fetched,news:news.map(k=>rule[k].name+' '+e.dates[k]),
+          seconds:((performance.now()-started)/1000).toFixed(2)};
         message='';
       }catch(err){
         if(job===ticket){error=err.message||'数据暂不可用，请重试。';message=''}
@@ -106,7 +105,7 @@ window.makeStudio = function({get,put,esc,icon,toast,sheet,close,apply,render,fe
   function summary(){
     if(!results||!config.keys.length)return '';
     const parts=config.keys.map(k=>rule[k].name+' '+results.counts[k]+' 只');
-    return `<div class="summaryKeys">${esc(parts.join(config.op==='AND'?' ∩ ':' ∪ '))}${results.news.length?'<br>事件日 · '+esc(results.news.join('，')):''}</div>`;
+    return `<div class="summaryKeys">${esc(parts.join(config.op==='AND'?' ∩ ':' ∪ '))} · 筛选用时 ${results.seconds} 秒${results.news.length?'<br>事件日 · '+esc(results.news.join('，')):''}</div>`;
   }
   function rules(){
     if(config.classic)return '';
@@ -132,6 +131,7 @@ window.makeStudio = function({get,put,esc,icon,toast,sheet,close,apply,render,fe
     return Strategy.describe(k,snapshots.events,snapshots.extreme);
   }
   function open(at){
+    if(at===1)Series.warm();
     section=at;draft=copy(config);
     if(draft.classic||at===1&&draft.id)draft=blank();
     multi=draft.keys.length>1;group=rule[draft.keys[0]]?.group||0;

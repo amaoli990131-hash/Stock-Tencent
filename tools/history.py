@@ -17,6 +17,7 @@ import gzip
 import json
 import math
 import re
+import struct
 import threading
 import time
 from collections import Counter
@@ -227,6 +228,39 @@ def bars_for(code, path, quote):
     return bars[-260:]
 
 
+def binary_pack(codes):
+    """Little-endian header, followed by ticker blocks. Store exact 4-place prices."""
+    latest = Counter()
+    spot_file = CACHE / "spot.txt"
+    spot = json.loads(spot_file.read_bytes()) if spot_file.is_file() else {}
+    tmp = CACHE / "history.tmp.bin"
+    epoch = date(1970, 1, 1)
+    candle = struct.Struct("<HIIIId")
+    days = {}
+    count = 0
+    with tmp.open("wb") as out:
+        out.write(b"IDB1" + bytes(12))
+        for code in codes:
+            bars = bars_for(code, CACHE / (code + ".json"), spot.get(code))
+            latest[bars[-1][0]] += 1
+            out.write(struct.pack("<8sH", code.encode("ascii"), len(bars)))
+            for stamp, *values in bars:
+                if stamp not in days:
+                    days[stamp] = (date.fromisoformat(stamp) - epoch).days
+                prices = [round(x * 10000) for x in values[:4]]
+                if any(p / 10000 != value for p, value in zip(prices, values)):
+                    raise ValueError(f"Unsupported precision: {code} {stamp}")
+                out.write(candle.pack(days[stamp], *prices, values[4]))
+            count += len(bars)
+        stamp = max(latest)
+        if latest[stamp] < len(codes) * .95:
+            raise ValueError(f"Insufficient coverage: {latest.most_common(5)}")
+        out.seek(4)
+        out.write(struct.pack("<10sH", stamp.encode("ascii"), len(codes)))
+    tmp.replace(ASSETS / "history.bin")
+    print(f"{len(codes)} tickers, {count:,} bars through {stamp} ({latest[stamp]} current)")
+
+
 def pack(codes):
     # Write incrementally to limit peak memory. Each line after the header
     # contains one ticker. Only replace the packaged asset once fully validated.
@@ -272,6 +306,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pack-only", action="store_true", help="Use cached responses only")
     parser.add_argument("--download-only", action="store_true")
+    parser.add_argument("--binary", action="store_true", help="Build fast Android history.bin instead of JSON gzip")
     parser.add_argument("--source", choices=["tencent", "sohu"], default="sohu")
     args = parser.parse_args()
     ids = sorted(json.loads((ASSETS / "universe.json").read_bytes())["stocks"])
@@ -281,4 +316,4 @@ if __name__ == "__main__":
         download(ids, args.source)
         get_close(ids)
     if not args.download_only:
-        pack(ids)
+        (binary_pack if args.binary else pack)(ids)

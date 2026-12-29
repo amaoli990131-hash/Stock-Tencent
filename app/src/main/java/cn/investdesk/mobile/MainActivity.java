@@ -16,9 +16,11 @@ import java.util.Collections;
 public final class MainActivity extends Activity {
     private static final String HOST = "app.investdesk.invalid";
     private WebView page;
+    private AppUpdates updates;
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        updates = new AppUpdates(this);
         FrameLayout frame = new FrameLayout(this);
         frame.setBackgroundColor(Color.WHITE);
         page = new WebView(this);
@@ -55,6 +57,10 @@ public final class MainActivity extends Activity {
         page.setOverScrollMode(View.OVER_SCROLL_NEVER);
         page.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                if (r.isForMainFrame() && r.hasGesture()
+                    && ("https://" + HOST + "/check-update").equals(r.getUrl().toString())) {
+                    updates.check(false);
+                }
                 return true;
             }
             @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
@@ -66,6 +72,10 @@ public final class MainActivity extends Activity {
                     if ("/directory".equals(path)) {
                         return json(Universe.load());
                     } else if ("/series".equals(path)) {
+                        try {
+                            return new WebResourceResponse("application/octet-stream", null,
+                                getAssets().open("history.bin"));
+                        } catch (FileNotFoundException absent) { /* Legacy JSON snapshot below. */ }
                         // AAPT2 transparently expands .gz assets and drops the suffix.
                         InputStream data;
                         try { data=getAssets().open("history"); }
@@ -131,13 +141,16 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         page.onResume();
+        updates.resume();
         page.evaluateJavascript("if(window.resumeDesk)window.resumeDesk()",null);
     }
     @Override protected void onPause() {
+        updates.pause();
         page.onPause();
         super.onPause();
     }
     @Override protected void onDestroy() {
+        updates.close();
         page.destroy();
         super.onDestroy();
     }

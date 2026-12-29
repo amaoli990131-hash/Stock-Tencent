@@ -4,7 +4,7 @@
   const DAY = 86400000, LIMIT = 260, WIDTH = 6;
   const ticker = /^(?:sh(?:60[0135]|688)|sz(?:00[0123]|30[012]))\d{3}$/;
   const history = new Map(), dates = new Map(), labels = new Map();
-  let dbPromise, packageTried = false, ready = null, pending = Promise.resolve();
+  let dbPromise, packageTask, ready = null, pending = Promise.resolve();
   const positive = n => Number.isFinite(n) && n > 0;
   function day(text) {
     if (dates.has(text)) return dates.get(text);
@@ -79,7 +79,7 @@
                     || !valid(a[i+1], a[i+2], a[i+3], a[i+4], a[i+5])) return;
                 last = a[i];
               }
-              history.set(id, record);
+              if (!history.has(id) || history.get(id).until < record.until) history.set(id, record);
             };
           }
         }
@@ -88,9 +88,109 @@
       // A disabled or full IndexedDB must not invalidate a complete memory snapshot.
     }
   }
+
+  // Reuse only verified post-close scans. A missing session or symbol still
+  // requires the daily feed. Keep two weeks of small deltas, not full copies.
+  const closeKey = n => 'close:' + (n % 14);
+  async function saveClose(quotes, target) {
+    const stamp = day(target);
+    if (!Number.isInteger(stamp) || !trading(stamp)) return;
+    const data = new Map(), prefix = target.replace(/-/g,'');
+    for (const q of quotes) {
+      if (!ticker.test(q.id) || !/^\d{14}$/.test(q.time) || !q.time.startsWith(prefix)
+          || q.time.slice(8)<'150000' || !positive(q.prev)
+          || !valid(q.open,q.price,q.high,q.low,q.volume)) continue;
+      data.set(q.id,[target,q.open,q.price,q.high,q.low,q.volume,q.prev]);
+    }
+    if (!data.size || data.size<quotes.length*.95) return;
+    const db = await database();
+    if (!db) return;
+    try {
+      await new Promise((resolve,reject)=>{
+        const tx = db.transaction('bars','readwrite');
+        tx.oncomplete=resolve;
+        tx.onerror=tx.onabort=reject;
+        tx.objectStore('bars').put({stamp,data},closeKey(stamp));
+      });
+    } catch (_) { /* Cached closes are optional. */ }
+  }
+  async function reuseCloses(ids,to) {
+    const db = await database();
+    if (!db) return;
+    const sessions = new Map();
+    try {
+      await new Promise((resolve,reject)=>{
+        const tx=db.transaction('bars','readonly'), table=tx.objectStore('bars');
+        tx.oncomplete=resolve;
+        tx.onerror=tx.onabort=reject;
+        for (let n=to-13; n<=to; n++) {
+          if (!trading(n)) continue;
+          const req=table.get(closeKey(n));
+          req.onsuccess=()=>{
+            if (req.result?.stamp===n && req.result.data instanceof Map) sessions.set(n,req.result.data);
+          };
+        }
+      });
+    } catch (_) { return; }
+    if (!sessions.has(to)) return;
+    const updated=[];
+    for (const id of ids) {
+      const prior=history.get(id);
+      if (!prior || prior.until>=to || prior.until<to-14) continue;
+      const delta=[];
+      let complete=true;
+      for(let n=prior.until+1;n<=to;n++) {
+        if (!trading(n)) continue;
+        const bar=sessions.get(n)?.get(id);
+        if (!bar || day(bar[0])!==n) {complete=false;break}
+        delta.push(bar);
+      }
+      if (!complete) continue;
+      const record=append(prior.a,delta,prior.until,to);
+      if (record) {history.set(id,record);updated.push(id)}
+    }
+    // Keep the in-memory snapshot usable immediately while IndexedDB persists it.
+    for(let i=0;i<updated.length;i+=240) storage(updated.slice(i,i+240),true);
+  }
+  // Decode the compact snapshot built by history.py --binary. Publish only after
+  // all rows pass the same chronological and OHLCV checks as the JSON loader.
+  function loadBinary(buffer) {
+    const view = new DataView(buffer);
+    const text = (offset,n) => String.fromCharCode(...new Uint8Array(buffer,offset,n));
+    const until = day(text(4,10)), count = view.getUint16(14,true);
+    if (text(0,4)!=='IDB1' || !Number.isInteger(until) || !count || count>7000) throw Error('无效日线');
+    const entries = new Map();
+    let p = 16;
+    for (let k=0; k<count; ++k) {
+      const id = text(p,8), n = view.getUint16(p+8,true);
+      p += 10;
+      if (!ticker.test(id) || entries.has(id) || !n || n>LIMIT) throw Error('无效股票日线');
+      const a = new Float64Array(n*WIDTH);
+      let last = 0;
+      for (let i=0; i<a.length; i+=WIDTH,p+=26) {
+        a[i] = view.getUint16(p,true);
+        for (let j=1; j<=4; j++) a[i+j] = view.getUint32(p+4*j-2,true)/10000;
+        a[i+5] = view.getFloat64(p+18,true);
+        if (a[i]<=last || a[i]>until || !valid(a[i+1],a[i+2],a[i+3],a[i+4],a[i+5])) throw Error('无效日线');
+        last = a[i];
+      }
+      entries.set(id,{until,a});
+    }
+    if (p!==buffer.byteLength) throw Error('内置日线不完整');
+    for (const [id,record] of entries) {
+      if (!history.has(id) || history.get(id).until<=until) history.set(id,record);
+    }
+  }
+  function warm() {
+    if (!packageTask) packageTask = loadPackage().then(()=>true,()=>false);
+    return packageTask;
+  }
   async function loadPackage() {
     const response = await root.fetch('/series');
     if (response.ok === false) throw new Error('没有内置日线');
+    if (response.headers?.get('content-type')?.startsWith('application/octet-stream')) {
+      return loadBinary(await response.arrayBuffer());
+    }
     const entries = new Map();
     let until;
     function ingest(data) {
@@ -187,19 +287,19 @@
     if (!Number.isInteger(stamp) || !Array.isArray(ids) || !ids.length ||
         ids.some(id => typeof id !== 'string' || !ticker.test(id))) throw new Error('无效行情日期或股票代码');
     const wanted = new Set(ids);
-    const cold = Array.from(wanted).filter(id => !history.has(id));
-    if (cold.length) {
-      report('读取本机日线…');
-      for (let i = 0; i < cold.length; i += 240) await storage(cold.slice(i, i+240), false);
-      if (!packageTried && cold.some(id => !history.has(id))) {
-        packageTried = true;
-        try { await loadPackage(); } catch (_) { report('未读取到内置行情，正在联网补齐…'); }
-      }
-    }
     let to = stamp - 1;
     while (!trading(to)) {
       if (stamp - to > 20) throw new Error('交易日历不可用，请稍后重试');
       --to;
+    }
+    const missing = id => !history.has(id) || history.get(id).until < to;
+    if (packageTask) await packageTask;
+    const cold = Array.from(wanted).filter(missing);
+    if (cold.length) {
+      report('读取本机日线…');
+      for (let i = 0; i < cold.length; i += 480) await storage(cold.slice(i, i+480), false);
+      if (cold.some(missing) && !await warm()) report('未读取到内置行情，正在联网补齐…');
+      if (cold.some(missing)) await reuseCloses(cold,to);
     }
     const groups = new Map();
     let complete = 0;
@@ -213,11 +313,9 @@
       if (!groups.has(start)) groups.set(start, []);
       groups.get(start).push(id);
     }
-    for (const [from, group] of groups) {
-      const batch = Math.min(60, Math.floor(3600 / (to-from+5)));
-      for (let i = 0; i < group.length; i += batch) {
-        report('补齐日线 ' + complete + ' / ' + wanted.size);
-        const part = group.slice(i, i+batch);
+    let consecutiveFailures = 0;
+    async function fill(part, from, retry) {
+        report((retry ? '重试缺失日线 ' : '补齐日线 ') + complete + ' / ' + wanted.size);
         const url = '/daily?ids=' + part.join(',') + '&from=' + iso(from) + '&to=' + iso(to);
         let response;
         try {
@@ -253,10 +351,27 @@
         good.forEach((record, id) => history.set(id, record));
         await storage(Array.from(good.keys()), true);
         complete += good.size;
-        if (good.size !== part.length)
-          throw new Error('日线未补齐，已完成 ' + complete + ' / ' + wanted.size + '，请稍后重试');
-      }
+        consecutiveFailures = good.size ? 0 : consecutiveFailures+1;
+        return part.filter(id => !good.has(id));
     }
+    for (const [from, group] of groups) {
+      const batch = Math.min(60, Math.floor(3600 / (to-from+5)));
+      for (let i = 0; i < group.length; i += batch) {
+        let left = await fill(group.slice(i, i+batch), from, false);
+        if (!left.length) continue;
+        // The native router rate-limits requests. Retry only the gaps, then
+        // split a failed batch once to isolate symbols the source rejects.
+        left = await fill(left, from, true);
+        if (left.length>1) {
+          const half = Math.ceil(left.length/2);
+          await fill(left.slice(0,half),from,true);
+          await fill(left.slice(half),from,true);
+        }
+        if (consecutiveFailures >= 4) break;
+      }
+      if (consecutiveFailures >= 4) break;
+    }
+    if (complete!==wanted.size) throw new Error('日线未补齐，已保存 ' + complete + ' / ' + wanted.size + '，重试将只补缺失部分。');
     ready = {stamp, wanted, target};
   }
 
@@ -266,18 +381,25 @@
     pending = task.catch(() => {});
     return task;
   }
-  function materialize(a, stamp, today, ref) {
+  function materialize(a, stamp, today, ref, closesOnly) {
     let end = a.length;
     while (end && a[end-WIDTH] >= stamp) end -= WIDTH;
     const factor = end ? ref / a[end-WIDTH+2] : 1;
+    const start = Math.max(0, end-(LIMIT-1)*WIDTH);
+    if (closesOnly) {
+      const closes = new Float64Array((end-start)/WIDTH+1);
+      for (let i=start,j=0; i<end; i+=WIDTH) closes[j++] = a[i+2]*factor;
+      closes[closes.length-1] = today[2];
+      return closes;
+    }
     const rows = [];
-    for (let i = Math.max(0, end-(LIMIT-1)*WIDTH); i < end; i+=WIDTH) {
+    for (let i = start; i < end; i+=WIDTH) {
       rows.push([iso(a[i]), a[i+1]*factor, a[i+2]*factor, a[i+3]*factor, a[i+4]*factor, a[i+5]]);
     }
     rows.push(today.slice());
     return rows;
   }
-  function current(quotes) {
+  function current(quotes, closesOnly=false) {
     if (!ready) throw new Error('日线尚未准备完成');
     const {stamp, wanted, target} = ready;
     const token = target.replace(/-/g, '');
@@ -292,9 +414,9 @@
     for (const [id, q] of snapshot) {
       const a = history.get(id).a, ref = q.prev;
       const today = [target, q.open, q.price, q.high, q.low, q.volume];
-      Object.defineProperty(result, id, {enumerable:true, get:() => materialize(a, stamp, today, ref)});
+      Object.defineProperty(result, id, {enumerable:true, get:() => materialize(a, stamp, today, ref, closesOnly)});
     }
     return result;
   }
-  root.Series = Object.freeze({prepare, current});
+  root.Series = Object.freeze({prepare, current, warm, saveClose});
 })(typeof globalThis === 'undefined' ? window : globalThis);

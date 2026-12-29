@@ -67,6 +67,13 @@ for (const [action,volume] of [['expanding',150],['shrinking',50]]) {
     [...flat(60),bar(10,10,10,10,volume)]);
 }
 const keys = cases.flatMap(x=>x.keys);
+test('MACD close-only path agrees with the full OHLCV path',()=>{
+  const requested=keys.filter(k=>k.includes('macd'));
+  for (const {r} of cases) {
+    const closes=Float64Array.from(r,row=>row[2]);
+    assert.deepEqual(Technical.matchMacd(closes,requested),match(r,requested));
+  }
+});
 
 test('every one of the 79 Android rules is described and has a positive example', () => {
   assert.equal(new Set(keys).size,79);

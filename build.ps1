@@ -26,8 +26,12 @@ try {
     if ($Offline) { $opts += '--offline' }
     & .\gradlew.bat @opts
     if ($LASTEXITCODE) { throw 'Gradle build failed' }
-    Copy-Item app\build\outputs\apk\release\app-release.apk dist\InvestDesk-1.1.0.apk -Force
-    Get-FileHash dist\InvestDesk-1.1.0.apk
+    $metadata = Get-Content -Raw app\build\outputs\apk\release\output-metadata.json | ConvertFrom-Json
+    $version = $metadata.elements[0].versionName
+    if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Expected a numeric x.y.z version' }
+    $apk = "dist\InvestDesk-$version.apk"
+    Copy-Item app\build\outputs\apk\release\app-release.apk $apk -Force
+    Get-FileHash $apk
 } finally {
     Remove-Item Env:INVEST_PASS, Env:INVEST_STORE -ErrorAction SilentlyContinue
 }

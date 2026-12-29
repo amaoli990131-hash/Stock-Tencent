@@ -102,7 +102,7 @@ test('missing sessions, ex-dates, suspensions and cache survive reloading', asyn
   await reloaded.prepare([a,b],target);
   assert.deepEqual(reloaded.current(quotes)[a],out[a]);
 });
-test('no package builds the preceding 365 days and resumes a partial batch', async () => {
+test('cold load retries only the missing symbol and persists the entire batch', async () => {
   const db = memoryDB();
   const ids = Array.from({length:11},(_,i)=>'sh'+(600000+i));
   const urls = [];
@@ -129,14 +129,65 @@ test('no package builds the preceding 365 days and resumes a partial batch', asy
     return json({data,received:part.length});
   };
   const s = start(fetch,db);
-  await assert.rejects(s.prepare(ids,'2026-12-29'),/未补齐/);
-  assert.throws(()=>s.current([]),/准备/);
+  await s.prepare(ids,'2026-12-29');
   const s2 = start(fetch,db);
   await s2.prepare(ids,'2026-12-29');
-  assert.deepEqual(urls,[ids.slice(0,9),ids.slice(8)]);
+  assert.deepEqual(urls,[ids.slice(0,9),[ids[8]],ids.slice(9)]);
   const result = s2.current(ids.map(id=>quote(id,'2026-12-29',11,9)));
   assert.equal(result[ids[0]].length,1);
   assert.equal(result[ids[1]].length,year.length+1);
+});
+test('persistent failure still saves other batches, and reload only asks for the gap',async()=>{
+  const ids=Array.from({length:61},(_,i)=>'sh'+(600000+i));
+  const db=memoryDB(), requests=[];
+  let blocked=true;
+  const fetch=async url=>{
+    if(url==='/series')return json({date:'2026-12-28',data:Object.fromEntries(ids.map(id=>[id,[bar('2026-12-28',9)]]))});
+    const part=new URL(url,'https://test.invalid').searchParams.get('ids').split(',');
+    requests.push(part);
+    const good=part.filter(id=>!blocked||id!==ids[3]);
+    return json({data:Object.fromEntries(good.map(id=>[id,[daily('2026-12-29',10,9)]])),received:good.length});
+  };
+  const s=start(fetch,db);
+  await assert.rejects(s.prepare(ids,'2026-12-30'),/60 \/ 61/);
+  assert.throws(()=>s.current([]),/准备/);
+  blocked=false;
+  await start(fetch,db).prepare(ids,'2026-12-30');
+  assert.deepEqual(requests,[ids.slice(0,60),[ids[3]],[ids[60]],[ids[3]]]);
+});
+test('closing scan fills a contiguous session with ex-date rebasing, intraday cannot override',async()=>{
+  const db=memoryDB(),requests=[];
+  const fetch=async url=>{
+    requests.push(url);
+    return json({date:'2026-12-28',data:{[a]:[bar('2026-12-28',100)]}});
+  };
+  const s=start(fetch,db);
+  await s.saveClose([{...quote(a,'2026-12-29',82,80),time:'20261229150000'}],'2026-12-29');
+  await s.saveClose([quote(a,'2026-12-29',77,80)],'2026-12-29');
+  const s2=start(fetch,db);
+  await s2.prepare([a],'2026-12-30');
+  const q=quote(a,'2026-12-30',85,82);
+  assert.deepEqual(Array.from(s2.current([q],true)[a]),[80,82,85]);
+  assert.deepEqual(requests,['/series']);
+});
+test('binary snapshot replaces same-day bar, rejects truncated data and reuses a single read', async()=>{
+  const buf=Buffer.alloc(52);
+  buf.write('IDB12026-12-29');
+  buf.writeUInt16LE(1,14);
+  buf.write(a,16);
+  buf.writeUInt16LE(1,24);
+  buf.writeUInt16LE(Date.parse('2026-12-29')/86400000,26);
+  [100,101,102,99].forEach((x,i)=>buf.writeUInt32LE(x*10000,28+i*4));
+  buf.writeDoubleLE(101.25,44);
+  const response=data=>new Response(data,{headers:{'Content-Type':'application/octet-stream'}});
+  let calls=0;
+  const s=start(async()=>{calls++;return response(buf)});
+  await Promise.all([s.warm(),s.prepare([a],'2026-12-29')]);
+  assert.equal(s.current([quote(a,'2026-12-29',100,99)])[a].length,1);
+  await s.prepare([a],'2026-12-30');
+  assert.deepEqual(s.current([quote(a,'2026-12-30',103,101)])[a][0],['2026-12-29',100,101,102,99,101.25]);
+  assert.equal(calls,1);
+  assert.equal(await start(async()=>response(buf.subarray(0,-1))).warm(),false);
 });
 test('invalid or missing data never advances the affected ticker', async () => {
   let bad = true;

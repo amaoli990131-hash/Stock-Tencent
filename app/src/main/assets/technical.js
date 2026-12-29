@@ -30,10 +30,10 @@
   // the last three histogram values and the two DIF values for divergence.
   function macd(x) {
     if (x.macd) return x.macd;
-    let a = x.r[0][2], b = a, signal = 0, dif = 0;
+    let a = x.closes ? x.closes[0] : x.r[0][2], b = a, signal = 0, dif = 0;
     let h = 0, prev = 0, before = 0, priorDif;
     for (let i = 1; i <= x.i; ++i) {
-      const c = x.r[i][2];
+      const c = x.closes ? x.closes[i] : x.r[i][2];
       a += (c-a)*2/13;
       b += (c-b)*2/27;
       dif = a-b;
@@ -304,5 +304,15 @@
     }
     return result;
   }
-  root.Technical = Object.freeze({describe,match});
+  // Series already validates every bar. MACD needs only adjusted closes.
+  function matchMacd(closes, keys) {
+    const i = closes.length-1;
+    if (i<34 || !closes.every(positive)) return [];
+    let trough = i-1;
+    for (let j=i-2; j>=i-20; --j) if (closes[j]<closes[trough]) trough=j;
+    const x = {closes,i,trough,newLow:closes[i]<closes[trough]};
+    return keys.filter(key => key.includes('macd') && rules[key] &&
+      closes.length>=rules[key].min && rules[key].test(x));
+  }
+  root.Technical = Object.freeze({describe,match,matchMacd});
 })(typeof globalThis !== 'undefined' ? globalThis : self);

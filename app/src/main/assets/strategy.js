@@ -298,7 +298,10 @@
       let signals;
       if (technical.length && history && root.Technical) {
         const bars = history[row.id];
-        if (Array.isArray(bars) && bars.length>=2 && Array.isArray(bars[bars.length-1]) &&
+        if (bars instanceof Float64Array && bars.length>=2) {
+          coverage++;
+          signals = root.Technical.matchMacd(bars,technical);
+        } else if (Array.isArray(bars) && bars.length>=2 && Array.isArray(bars[bars.length-1]) &&
             pos(bars[bars.length-1][2])) {
           coverage++;
           signals = root.Technical.match(bars,technical,row.id,row.q.name);

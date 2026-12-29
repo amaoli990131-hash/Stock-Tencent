@@ -15,6 +15,9 @@ p{line-height:1.75;color:var(--text);margin:8px 0}
 small,.caption{font-size:12px;color:var(--soft);font-weight:400}
 .caption{margin:9px 2px 12px;line-height:1.55}
 .push{flex:1}
+.top .checkUpdate{display:flex;align-items:center;justify-content:center;height:37px;padding:0 12px;color:#e6e1ff;font-size:13px;white-space:nowrap;text-decoration:none;background:#ffffff0c;border:1px solid #ffffff26;border-radius:20px}
+.checkUpdate:active{background:#ffffff26}
+@media(max-width:350px){.hero .top{gap:3px}.top .checkUpdate{padding:0 7px;font-size:12px}}
 .spread,.heading,.top,.tool,.stamp,.meta,.indices,.stock,.row,.subtle,.star,.explain,.risk,.score,.actions,.sheetTop,.switch,.input,.primary,.secondary,.danger,.holding{display:flex;align-items:center}
 .spread,.heading,.meta,.sheetTop,.switch{justify-content:space-between}
 .pos{color:var(--up)}
