@@ -87,6 +87,8 @@ public final class MainActivity extends Activity {
                         return json(Daily.fill(u.getQueryParameter("ids"),u.getQueryParameter("from"),u.getQueryParameter("to")));
                     } else if ("/factors".equals(path)) {
                         return json(Factors.load());
+                    } else if ("/flows".equals(path)) {
+                        return json(FundFlow.load(u.getQueryParameter("ids"),u.getQueryParameter("date")));
                     } else if ("/events".equals(path)) {
                         return json(Events.load());
                     } else if ("/extreme".equals(path)) {

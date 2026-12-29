@@ -381,15 +381,32 @@
     pending = task.catch(() => {});
     return task;
   }
-  function materialize(a, stamp, today, ref, closesOnly) {
+  // Find the last session strictly before a calendar boundary, including
+  // weekends and suspensions. A newly listed stock may have no such close.
+  function periodReturn(a,end,boundary,factor,price) {
+    let lo=0,hi=end/WIDTH;
+    while(lo<hi) {
+      const mid=(lo+hi)>>>1;
+      if(a[mid*WIDTH]<boundary)lo=mid+1;
+      else hi=mid;
+    }
+    if(!lo)return null;
+    const base=a[(lo-1)*WIDTH+2]*factor;
+    return positive(base)?(price/base-1)*100:null;
+  }
+  function materialize(a, stamp, today, ref, periods) {
     let end = a.length;
     while (end && a[end-WIDTH] >= stamp) end -= WIDTH;
     const factor = end ? ref / a[end-WIDTH+2] : 1;
     const start = Math.max(0, end-(LIMIT-1)*WIDTH);
-    if (closesOnly) {
+    if (periods) {
       const closes = new Float64Array((end-start)/WIDTH+1);
       for (let i=start,j=0; i<end; i+=WIDTH) closes[j++] = a[i+2]*factor;
       closes[closes.length-1] = today[2];
+      Object.defineProperties(closes, {
+        mtd:{value:periodReturn(a,end,periods.month,factor,today[2])},
+        ytd:{value:periodReturn(a,end,periods.year,factor,today[2])}
+      });
       return closes;
     }
     const rows = [];
@@ -403,6 +420,7 @@
     if (!ready) throw new Error('日线尚未准备完成');
     const {stamp, wanted, target} = ready;
     const token = target.replace(/-/g, '');
+    const periods = closesOnly ? {month:day(target.slice(0,7)+'-01'),year:day(target.slice(0,4)+'-01-01')} : null;
     const snapshot = new Map();
     for (const q of Array.isArray(quotes) ? quotes : []) {
       if (!q || !wanted.has(q.id) || typeof q.time !== 'string' || q.time.slice(0, 8) !== token
@@ -414,7 +432,7 @@
     for (const [id, q] of snapshot) {
       const a = history.get(id).a, ref = q.prev;
       const today = [target, q.open, q.price, q.high, q.low, q.volume];
-      Object.defineProperty(result, id, {enumerable:true, get:() => materialize(a, stamp, today, ref, closesOnly)});
+      Object.defineProperty(result, id, {enumerable:true, get:() => materialize(a, stamp, today, ref, periods)});
     }
     return result;
   }

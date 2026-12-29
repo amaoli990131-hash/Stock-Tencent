@@ -3,6 +3,14 @@
   'use strict';
   const finite=Number.isFinite;
   const scale=(x,cap)=>Math.max(0,Math.min(1,x/cap));
+  function board(id) {
+    if (id.startsWith('sh68')) return '科创板';
+    if (id.startsWith('sz30')) return '创业板';
+    if (id.startsWith('sh60')) return '沪市主板';
+    if (id.startsWith('sz00')) return '深市主板';
+    if (id.startsWith('bj')) return '北交所';
+    return '';
+  }
   function trend(closes) {
     if (!closes || closes.length<121) return null;
     const n=closes.length;
@@ -16,7 +24,15 @@
       if (i>=n-20) sum20+=price;
     }
     const last=closes[n-1];
-    return {drawdown,ma20:sum20/20,ma60:sum60/60,
+    // Ignore tiny rounding differences when a prior close was rebased on an ex-date.
+    let streak=0;
+    for(let i=n-1;i>0;i--) {
+      const prev=closes[i-1];
+      if(!finite(prev)||prev<=0||closes[i]-prev<=Number.EPSILON*closes[i]*4)break;
+      streak++;
+    }
+    return {drawdown,ma20:sum20/20,ma60:sum60/60,streak,
+      mtd:closes.mtd??null,ytd:closes.ytd??null,
       r20:(last/closes[n-21]-1)*100,r60:(last/closes[n-61]-1)*100};
   }
   function screen(quotes,factors,history) {
@@ -37,18 +53,22 @@
       const score=20*scale(f.rev,40)+20*scale(f.profit,60)
         +20*scale(t.r60,40)+15*scale(t.r20,15)
         +15*(1-t.drawdown/50)+10*(1-q.pe/80);
-      qualified.push({id:q.id,industry:f.industry,rev:f.rev,profit:f.profit,
+      qualified.push({id:q.id,board:board(q.id),industry:f.industry,rev:f.rev,profit:f.profit,
         pe:q.pe,score,amount:q.amount,...t});
     }
     qualified.sort((a,b)=>b.score-a.score || b.amount-a.amount || a.id.localeCompare(b.id));
-    const picks=[],industries=new Set();
-    for(const row of qualified) {
-      if(industries.has(row.industry))continue;
-      industries.add(row.industry);
-      picks.push(row);
-      if(picks.length===3)break;
+    return {picks:qualified,count:qualified.length,covered};
+  }
+  function list(picks,market,order) {
+    const result=picks.filter(p=>!market||p.board===market);
+    if (['mtd','ytd','streak','flow'].includes(order)) {
+      result.sort((a,b)=>{
+        const x=a[order],y=b[order];
+        if (!finite(x)||!finite(y)) return Number(finite(y))-Number(finite(x));
+        return y-x;
+      });
     }
-    return {picks,count:qualified.length,covered};
+    return result;
   }
   function horizon(date) {
     const d=new Date(date+'T00:00:00Z');
@@ -56,5 +76,5 @@
     last.setUTCDate(Math.min(last.getUTCDate(),d.getUTCDate()));
     return last.toISOString().slice(0,10);
   }
-  root.Beginner=Object.freeze({trend,screen,horizon});
+  root.Beginner=Object.freeze({trend,screen,list,horizon});
 })(globalThis);

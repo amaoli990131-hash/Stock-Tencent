@@ -76,6 +76,35 @@ test('same day replacement, immutable arrays, date and quote filtering', async (
   assert.equal(next[1][2],101);
   assert.equal(calls,1);
 });
+test('compact MTD and YTD use last adjusted close before the calendar boundary',async()=>{
+  const target='2026-03-03';
+  const s=start(async()=>json({date:target,data:{
+    [a]:[bar('2025-12-30',90),bar('2025-12-31',100),bar('2026-01-05',140),
+      bar('2026-02-26',160),bar('2026-03-02',200),bar(target,225)],
+    [b]:[bar('2026-02-27',60),bar('2026-03-02',65)]
+  }}));
+  await s.prepare([a,b],target);
+  const compact=s.current([quote(a,target,60,100),quote(b,target,60,65)],true);
+  const stock=compact[a];
+  assert.deepEqual(Array.from(stock),[45,50,70,80,100,60]);
+  assert.deepEqual(Object.keys(stock),['0','1','2','3','4','5']);
+  assert.equal(stock.mtd,-25);
+  assert.ok(Math.abs(stock.ytd-20)<1e-9);
+  assert.equal(compact[b].ytd,null);
+  assert.equal(compact[b].mtd,0);
+});
+test('first January quote shares a prior-year baseline and a new listing has neither period',async()=>{
+  const target='2027-01-04';
+  const s=start(async()=>json({date:target,data:{
+    [a]:[bar('2026-12-31',80)],[b]:[bar(target,80)]
+  }}));
+  await s.prepare([a,b],target);
+  const view=s.current([quote(a,target,100,80),quote(b,target,80,70)],true);
+  assert.equal(view[a].mtd,25);
+  assert.equal(view[a].ytd,25);
+  assert.equal(view[b].mtd,null);
+  assert.equal(view[b].ytd,null);
+});
 test('missing sessions, ex-dates, suspensions and cache survive reloading', async () => {
   const db = memoryDB();
   const urls = [];

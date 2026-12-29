@@ -198,11 +198,12 @@ function home(){
     <div class="meta"><button data-do="rules">${icon('timer',14)}${escape(studio.meta())}</button><button class="subtle" data-do="rules">${icon('info',14)}选股规则</button></div>
     ${s.ok?studio.summary():''}
     ${section}
-    <button class="easyEntry" data-do="tab:beginner">${icon('beginner',25)}<span><b>小白选股</b><small>偏激进 · 半年内 · 最多 3 只候选</small></span>${icon('next',19)}</button>
+    <button class="easyEntry" data-do="tab:beginner">${icon('beginner',25)}<span><b>小白选股</b><small>偏激进 · 半年内 · 查看全部达标股</small></span>${icon('next',19)}</button>
     ${foot}
   </section>`;
 }
 let easySource=null,easyResult=null,easyError='',easyStatus='',easyJob=0;
+let easyMarket='',easyOrder='score';
 function screenBeginner(s){
   if(!s.ok||easySource===rows)return;
   const source=easySource=rows,ticket=++easyJob,started=performance.now();
@@ -226,11 +227,75 @@ function screenBeginner(s){
         throw Error('最新行情或日线覆盖不足，请刷新行情。');
       easyResult={...Beginner.screen(input,f,history),date,report:f.date,time:s.time,
         size:input.length,elapsed:((performance.now()-started)/1000).toFixed(2)};
+      if(!easyResult.picks.some(p=>p.board===easyMarket))easyMarket='';
+      if(easyResult.count)loadEasyFlows(easyResult);
     }catch(err){
       if(ticket===easyJob)easyError=err.message||'行情暂时不可用，请重试。';
     }
     if(ticket===easyJob&&source===rows&&!active&&tab==='beginner')render();
   })();
+}
+function flowAmount(x,loading){
+  if(!Number.isFinite(x))return loading?'加载中':'—';
+  const a=Math.abs(x);
+  const amount=a>=1e8?fmt(a/1e8)+'亿':a>=1e4?fmt(a/1e4,a>=1e7?1:2)+'万':fmt(a,0)+'元';
+  return (x>0?'+':x<0?'-':'')+amount;
+}
+function flowSummary(r){
+  const done=r.picks.filter(p=>Number.isFinite(p.flow)).length;
+  const status=r.flowBusy?'加载中':done===r.count?'已更新':
+    listButton('easyFlows','重试缺失项','subtle');
+  return `<span>东方财富 · 当日主力净流入 ${done}/${r.count}</span>${status}`;
+}
+function updateFlows(r){
+  const summary=$('#flowSummary');
+  if(!summary||r!==easyResult||easySource!==rows)return;
+  summary.innerHTML=flowSummary(r);
+  if(easyOrder==='flow'&&!r.flowBusy){
+    $('#easyList').innerHTML=easyCards(r);
+    return;
+  }
+  const flows=new Map(r.picks.map(p=>[p.id,p.flow]));
+  for(const el of app.querySelectorAll('[data-flow]')){
+    const value=flows.get(el.dataset.flow);
+    el.textContent=flowAmount(value,r.flowBusy);
+    el.className=cls(value);
+  }
+}
+async function loadEasyFlows(r){
+  if(!r||r.flowBusy||easySource!==rows)return;
+  const pending=r.picks.filter(p=>!Number.isFinite(p.flow));
+  r.flowBusy=true;
+  updateFlows(r);
+  for(let i=0;i<pending.length;i+=50){
+    const part=pending.slice(i,i+50);
+    try{
+      const res=await fetchJSON('/flows?ids='+part.map(p=>p.id).join(',')+'&date='+r.date);
+      if(res?.date===r.date){
+        for(const p of part)if(Number.isFinite(res.data?.[p.id]))p.flow=res.data[p.id];
+      }
+    }catch{/* Flow is optional. Keep all matches available and offer a separate retry. */}
+    if(r!==easyResult||easySource!==rows)return;
+    if(i+50<pending.length)updateFlows(r);
+  }
+  r.flowBusy=false;
+  updateFlows(r);
+}
+function easyControls(r){
+  const boards={'':'全部板块'};
+  for(const name of ['沪市主板','深市主板','科创板','创业板','北交所']){
+    const count=r.picks.filter(p=>p.board===name).length;
+    if(count)boards[name]=name+' · '+count;
+  }
+  const orders={score:'综合排名',mtd:'本月涨幅 ↓',ytd:'本年涨幅 ↓',streak:'连涨天数 ↓',flow:'主力净流入 ↓'};
+  const options=(items,selected)=>Object.entries(items).map(([k,v])=>
+    `<option value="${k}" ${k===selected?'selected':''}>${v}</option>`).join('');
+  return `<div class="easyControls">
+    <select id="easyMarket" aria-label="筛选板块">${options(boards,easyMarket)}</select>
+    <select id="easyOrder" aria-label="排序方式">${options(orders,easyOrder)}</select></div>`;
+}
+function easyCards(r){
+  return Beginner.list(r.picks,easyMarket,easyOrder).map(easyCard).join('');
 }
 function easyCard(p,i){
   const q=quotes[p.id];
@@ -239,15 +304,24 @@ function easyCard(p,i){
     p.r60>=40?'近期涨幅较大，留意获利回吐。':'留意下一份财报中利润增速能否持续。';
   return `<article class="card easyCard">
     <div class="spread"><button class="stock" data-do="detail:${p.id}">
-      <span class="rank r${i+1}">0${i+1}</span>
-      <span class="name">${escape(q.name)}<small>${p.id.slice(2)} · ${escape(p.industry)}</small></span>
+      <span class="rank r${i+1}">${String(i+1).padStart(2,'0')}</span>
+      <span class="name"><span class="easyName">${escape(q.name)}<em>${escape(p.board)}</em></span>
+        <small>${p.id.slice(2)} · <span aria-label="所属行业">${escape(p.industry)}</span></small></span>
       <span class="quote right ${cls(q.pct)}">${fmt(q.price)}<small>${pct(q.pct)}</small></span></button>${star(p.id)}</div>
     <button class="easyMetrics" data-do="detail:${p.id}">
-      <span>营收同比<b>${pct(p.rev,1)}</b></span><span>净利同比<b>${pct(p.profit,1)}</b></span>
-      <span>60 日涨幅<b>${pct(p.r60,1)}</b></span><span>最大回撤<b>${fmt(p.drawdown,1)}%</b></span></button>
-    <p>营收和利润同步增长，现价高于 20 日均价 ${fmt(p.ma20)} 元。市盈率 ${fmt(p.pe,1)} 倍。</p>
-    <p class="easyRisk">${icon('risk',15)}<span>${risk}若收盘跌破 60 日均价（当前 ${fmt(p.ma60)} 元），重新评估趋势。</span></p>
-    <button class="subtle" data-do="detail:${p.id}">查看走势与财报 ${icon('next',14)}</button>
+      <span>本月涨幅<b class="${cls(p.mtd)}">${pct(p.mtd)}</b></span>
+      <span>本年涨幅<b class="${cls(p.ytd)}">${pct(p.ytd)}</b></span>
+      <span>连涨天数<b>${p.streak} 天</b></span>
+      <span>主力净流入<b data-flow="${p.id}" class="${cls(p.flow)}">${flowAmount(p.flow,easyResult.flowBusy)}</b></span>
+      <span>营收同比<b>${pct(p.rev)}</b></span><span>净利同比<b>${pct(p.profit)}</b></span>
+      <span>60 日涨幅<b>${pct(p.r60)}</b></span><span>最大回撤<b>${fmt(p.drawdown,1)}%</b></span></button>
+    <div class="easyFooter">
+      <details><summary>入选理由与风险 ${icon('next',14)}</summary>
+        <p>营收和利润同步增长，现价高于 20 日均价 ${fmt(p.ma20)} 元。市盈率 ${fmt(p.pe,1)} 倍。</p>
+        <p class="easyRisk">${icon('risk',15)}<span>${risk}若收盘跌破 60 日均价（当前 ${fmt(p.ma60)} 元），重新评估趋势。</span></p>
+      </details>
+      <button class="subtle" data-do="detail:${p.id}">走势与财报 ${icon('next',14)}</button>
+    </div>
   </article>`;
 }
 function beginner(){
@@ -259,18 +333,22 @@ function beginner(){
     !s.ok?empty('正在扫描沪深 A 股','等全市场报价就绪后自动筛选。'):
     easyError?empty('本轮未完成',escape(easyError),retry):
     !r?`<div class="loading"><i></i><b id="easyProgress">${escape(easyStatus)}</b><p>正在筛选全市场，请保持页面打开。</p></div>`:
-    `<div class="easySummary"><b>${r.picks.length} 只候选</b><span>${r.size.toLocaleString('en-US')} 只有效 · ${r.count} 只达标 · ${r.elapsed} 秒</span></div>
+    `<div class="easySummary"><b>${r.count} 只达标</b><span>${r.size.toLocaleString('en-US')} 只有效 · 筛选 ${r.elapsed} 秒</span></div>
     <p class="caption">行情 ${stamp(r.time)} · 财报 ${escape(r.report)}</p>
-    ${r.picks.length?r.picks.map(easyCard).join(''):empty('暂无符合条件的股票','本轮没有股票同时满足增长、趋势和风险条件。')}
+    ${r.picks.length?`<div id="flowSummary" aria-live="polite">${flowSummary(r)}</div>
+      ${easyControls(r)}<div id="easyList">${easyCards(r)}</div>`:empty('暂无符合条件的股票','本轮没有股票同时满足增长、趋势和风险条件。')}
     <div class="easyReview">若从 ${r.date} 开始观察，半年截止日为 ${Beginner.horizon(r.date)}。在个股页点“记持仓”填写实际买入日，可在自选中查看到期日。应用不会自动卖出。</div>`;
   return `<header class="easyHeader"><div class="top">${icon('beginner',25)}<b>小白选股</b><div class="push"></div>
     <button class="checkUpdate" data-do="easyRules">怎么选的</button>${tool('refresh','refresh','刷新行情')}</div>
-    <h1>偏激进 · 半年内</h1><p>找业绩增长、股价走强的股票，每个行业最多 1 只。</p></header>
+    <h1>偏激进 · 半年内</h1><p>从沪深 A 股中筛选业绩增长、股价走强的股票</p></header>
     <section class="body easyBody"><div class="easyNotice">${icon('risk',16)}<span>近 120 个交易日最大回撤不超过 50%。未来仍可能亏损超过 50%。</span></div>${content}${foot}</section>`;
 }
 function easyRules(){
-  sheet('easyRules','小白选股怎么选',`<h3>最多看 3 只</h3>
-    <p>按偏激进、持有不超过半年设计。只从有效的沪深 A 股报价中选，每个行业保留排名最高的一只。没有合适的就留空。</p>
+  sheet('easyRules','小白选股怎么选',`<h3>显示全部达标股</h3>
+    <p>按偏激进、持有不超过半年设计。覆盖沪市主板、深市主板、科创板和创业板，暂未纳入北交所。同一行业可以有多只股票入选。</p>
+    <h3>怎么看卡片</h3>
+    <p>股票名称旁是板块，代码旁是所属行业。本月、本年涨幅分别相对上月末、上年末最后一个交易日的前复权收盘价计算。连涨天数从最新报价往前数，平盘或下跌时归零。盘中数据会变化。</p>
+    <p>主力净流入取东方财富同一交易日的累计金额，正数为净流入，负数为净流出，单位为人民币。缺少数据时显示“—”，不影响入选。可按单项指标从高到低排序，缺失值排在最后。</p>
     <h3>先看生意，再看股价</h3>
     <p>剔除 ST、退市标记、上市初期标记和资料不足的股票。当日成交额至少 1 亿元，涨幅低于 9.5%，市盈率大于 0 且不超过 80 倍。</p>
     <p>营收同比增长至少 10%，净利润同比增长至少 15%，净资产收益率和近四季经营现金流都为正。核对下一份财报是否仍在增长。</p>
@@ -486,6 +564,7 @@ function action(act){
 
     case 'refresh':refresh();break;
     case 'easyRules':easyRules();break;
+    case 'easyFlows':loadEasyFlows(easyResult);break;
     case 'easyRetry':easySource=null;if(state().ok)render();else scan();break;
     case 'retryStrategy':if(state().ok){studio.update(rows,state(),true);render()}else refresh();break;
     case 'auto':auto=!auto;put('auto',auto);render();showRules();if(auto)resume();break;
@@ -531,6 +610,12 @@ function action(act){
     }
   }
 }
+app.addEventListener('change',ev=>{
+  if(ev.target.id==='easyMarket')easyMarket=ev.target.value;
+  else if(ev.target.id==='easyOrder')easyOrder=ev.target.value;
+  else return;
+  $('#easyList').innerHTML=easyCards(easyResult);
+});
 document.addEventListener('click',ev=>{
   const el=ev.target.closest('[data-do]');if(el)action(el.dataset.do);
 });

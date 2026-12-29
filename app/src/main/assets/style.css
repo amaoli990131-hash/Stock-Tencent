@@ -246,15 +246,30 @@ nav button[data-do="tab:beginner"]{flex:1.23;color:#6149c0;white-space:nowrap}
 .easyNotice svg,.easyRisk svg{margin-top:2px}
 .easySummary{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:4px;margin-top:18px}
 .easySummary b{font-size:18px}.easySummary span{color:var(--soft);font-size:12px}
-.easyBody .caption{margin-top:3px}
-.easyCard{padding:15px 14px 9px}
+.easyBody .caption{margin:4px 0 0}
+#flowSummary{display:flex;justify-content:space-between;align-items:center;gap:4px;min-height:30px;color:var(--soft);font-size:12px}
+#flowSummary .subtle{font-size:12px}
+.easyControls{display:flex;gap:10px;margin:6px 0 12px}
+.easyControls select{flex:1;min-width:0;font-size:13px;font-weight:500;color:#513e99;border:1px solid #e4e0f6;background:#fff;border-radius:11px;height:39px;padding:0 10px}
+.easyCard{padding:13px 12px 7px}
 .easyCard .stock{gap:8px}.easyCard .star{width:34px;margin-right:-6px}
-.easyCard .name{min-width:0}.easyCard .name small{overflow:hidden;text-overflow:ellipsis}
+.easyCard .name{min-width:0;white-space:normal;flex:1}
+.easyName{display:flex;gap:5px;align-items:center;flex-wrap:wrap;line-height:21px}
+.easyName em{margin:0;padding:0 5px;color:#5b45a8;background:#f0edff;font-size:11px;line-height:18px;border-radius:5px}
+.easyCard .quote{flex-shrink:0}
 .easyCard .rank{background:#f1edff;color:var(--brand)}
 .easyCard .r1{color:white;background:linear-gradient(135deg,#9076f7,#5738c7)}
-.easyMetrics{display:grid;grid-template-columns:repeat(4,1fr);background:#f7f7fc;width:100%;margin:13px 0 10px;padding:10px 0;border-radius:11px;font-size:11px;color:var(--soft)}
-.easyMetrics b{display:block;margin-top:2px;color:var(--ink);font-size:14px;font-variant-numeric:tabular-nums}
+.easyMetrics{display:grid;grid-template-columns:1fr 1fr .85fr 1.15fr;background:#f7f7fc;width:100%;margin:11px 0 4px;padding:10px 0;border-radius:11px;font-size:11px;color:var(--soft);row-gap:9px}
+.easyMetrics b{display:block;margin-top:2px;font-size:clamp(12px,3.45vw,15px);font-variant-numeric:tabular-nums;letter-spacing:-.35px}
+.easyMetrics b:not([class]){color:var(--ink)}
+.easyMetrics [data-flow]{font-size:clamp(12px,3.3vw,15px)}
 .easyMetrics span:last-child b{color:#995014}
+.easyFooter{position:relative}
+.easyFooter summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:4px;min-height:35px;width:fit-content;font-size:13px;color:var(--text)}
+.easyFooter summary::-webkit-details-marker{display:none}
+.easyFooter details[open] summary svg{transform:rotate(90deg)}
+.easyFooter .subtle{position:absolute;right:0;top:0;min-height:35px}
+@media(max-width:359px){.easyCard{padding:11px 9px 6px}.easyCard .stock{gap:5px}.easyCard .name{font-size:15px}.easyMetrics{grid-template-columns:repeat(2,1fr)}.easyMetrics b,.easyMetrics [data-flow]{font-size:14px}}
 .easyCard p,.easyReview{font-size:13px;line-height:1.65;margin:7px 0}
 .easyCard .easyRisk{color:#78511b;border-top:1px solid var(--line);padding-top:9px;font-size:12px}
 .easyCard .subtle{margin-left:auto}
