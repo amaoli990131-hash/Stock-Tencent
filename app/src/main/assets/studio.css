@@ -1,0 +1,86 @@
+.selector,.choose,.allRules,.fast,.chosen,.boardChoice,.how,.join,.findRule,.buildTabs,.applyRow,.savedRow,.groups button,.signals button,.checkrow{display:flex;align-items:center}
+.selector,.applyRow,.savedRow,.groups button,.signals button{justify-content:space-between}
+.mainlist{padding-top:12px}
+.choose,.allRules{min-height:37px;gap:6px}
+.choose{font-size:17px;min-width:0;max-width:65%}
+.choose b,.applyRow b{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.choose svg{color:var(--brand)}
+.allRules{color:#5843bc;font-weight:600;font-size:13px}
+.fast{gap:5px;margin-top:8px}
+.fast button{background:#f3f2f9;flex:1;height:34px;color:#4f4c65;font-size:clamp(11px,3.16vw,14px);border-radius:10px;white-space:nowrap}
+.fast .selected{color:white;background:linear-gradient(#363547,#181723);box-shadow:inset 0 1px 0 #76728d,0 3px 6px #29234b20}
+.meta{padding:7px 0}
+.meta button{font-size:11.5px}
+.summaryKeys{font-size:12px;color:#655692;margin:0 0 11px;line-height:1.7}
+.scoregrid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:13px 0}
+.scoregrid strong,.scoregrid i,.scoregrid s{display:block}
+.scoregrid i{height:5px;border-radius:6px;background:#eeeef5;margin-top:5px}
+.scoregrid s{border-radius:6px;background:#7e67df;height:100%}
+.metricTable{margin:16px 0;font-size:13px}
+.metricTable summary{color:var(--brand);padding:10px 0}
+.metricTable .spread{padding:6px 0;border-bottom:1px solid var(--line)}
+.sheet.studio{padding:0;overflow:hidden;display:flex;flex-direction:column;height:94vh;max-height:94vh;background:#f7f7fc}
+.studio .sheetTop{position:static;padding:8px 18px 4px}
+#builder,.buildPanel{min-height:0;flex:1}
+#builder{display:flex;flex-direction:column}
+.buildTabs{background:white;justify-content:space-around;border-bottom:1px solid var(--line);padding:0 10px}
+.buildTabs button{height:43px;font-size:14px;color:var(--text);border-bottom:3px solid transparent;padding:0 9px}
+.buildTabs button.selected{color:var(--brand);font-weight:650;border-color:#6953cf}
+.buildPanel{overflow-y:auto;padding:14px 16px 25px;overscroll-behavior:contain}
+.buildPanel h3{margin:16px 0 10px}
+.buildPanel h3:first-child{margin-top:0}
+.buildPanel h4{font-size:13px;margin:14px 0 5px;color:var(--brand)}
+.buildPanel .plain{color:var(--brand);font-size:13px;padding:5px}
+.presetGrid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.presetGrid button{border-radius:16px;padding:13px 12px;background:white;border:1px solid #e7e6f3;text-align:left;display:flex;align-items:flex-start;flex-direction:column}
+.presetGrid button.selected{border-color:#8a78e9;background:linear-gradient(150deg,#ebe6ff,white)}
+.presetGrid span{font-weight:700;color:#8677c6;font-size:12px;margin-bottom:6px}
+.presetGrid strong{font-size:15px}
+.presetGrid small{line-height:1.7;margin-top:6px;color:#605d74}
+.boardChoice,.how,.join{gap:7px}
+.boardChoice button,.how button,.join button{flex:1;background:white;border:1px solid #e3e3f2;border-radius:11px;height:38px;font-size:13px}
+.boardChoice .selected,.how .selected,.join .selected{background:#201e2c;color:white;border-color:#201e2c}
+.how span{color:#6859b9;font-size:13px;font-weight:600;padding-left:4px}
+.join{margin-top:8px}
+.join button{height:33px}
+.join .selected{background:#ede8ff;color:#5944bd;border-color:#c4b9ff}
+.findRule{padding:0 12px;background:white;gap:6px;border-radius:12px;border:1px solid #eceaf4;color:var(--soft);margin:10px 0}
+.findRule input{padding:10px 2px;font-size:14px;margin:0;background:white;color:var(--ink)}
+.catalog{display:grid;grid-template-columns:35% 1fr;gap:9px;height:clamp(205px,36vh,410px)}
+.catalog.filtered{grid-template-columns:1fr}
+.groups,.signals{border-radius:14px;overflow-y:auto;background:white;overscroll-behavior:contain}
+.groups{padding:4px;background:#ecebf4}
+.groups button,.signals button{width:100%;min-height:42px;text-align:left;font-size:13px;padding:7px 8px;border-radius:10px}
+.groups small{font-size:11px;color:#7c788e}
+.groups button.selected{background:white;box-shadow:0 2px 6px #3733500a;color:var(--brand);font-weight:600}
+.signals{padding:4px;border:1px solid #ebe9f3}
+.signals button{min-height:43px;gap:6px}
+.signals button svg{color:#8477c4}
+.signals button.selected{background:#eeeaff;color:#4e39ad;font-weight:600}
+.focusRule{padding:12px 13px;border-radius:14px;background:#edebf9;margin-top:12px;font-size:13px}
+.focusRule p{margin:4px 0 0;font-size:12px}
+.checkrow{gap:7px;margin:12px 0}
+.checkrow input{width:17px;height:17px;margin:0}
+.sliders{background:white;border-radius:16px;padding:9px 13px}
+.sliders label,.rangeRow{display:grid;grid-template-columns:60px 1fr 28px;gap:10px;align-items:center;margin:0;min-height:37px}
+.sliders output{text-align:right;font-weight:650;color:var(--brand)}
+.sliders input{margin:0;padding:0}
+.studio input{accent-color:#6651c1}
+.rangeRow{grid-template-columns:1.9fr 1fr 1fr;gap:6px;margin-bottom:7px}
+.rangeRow label{margin:0;font-weight:400;font-size:12px}
+.rangeRow small{margin-left:4px}
+.rangeRow input,#saveName{border:1px solid #e9e7f2;border-radius:9px;background:white;margin:0;padding:9px 7px;font-size:14px;min-width:0}
+.saveConfig{width:100%;margin-top:10px;min-height:43px;border-radius:12px;background:#ece8ff;color:#5744b3;font-weight:600}
+.savedRow{border-bottom:1px solid var(--line);background:white;border-radius:12px;padding:4px 12px;margin-top:8px}
+.savedRow button{min-height:40px}
+.reuse{text-align:left;flex:1;word-break:break-word}
+.savedRow .remove{color:#b54353;padding:0 4px;font-size:12px}
+.buildFooter{padding:11px 16px 15px;background:white;border-top:1px solid #e8e7f3;box-shadow:0 -4px 18px #2a1f4510}
+.applyRow{gap:8px}
+.applyRow>div{min-width:0}
+.applyRow b,.applyRow small{display:block}
+.applyRow small{margin-top:3px}
+.run{background:linear-gradient(135deg,#795fe7,#523cb8);color:white;font-weight:600;padding:0 16px;height:45px;flex-shrink:0;border-radius:25px}
+.chosen{gap:6px;margin-bottom:8px;overflow-x:auto;padding-bottom:3px}
+.chosen button{white-space:nowrap;padding:5px 9px;border-radius:9px;font-size:12px;color:#6046c4;background:#f1edff}
+@media(max-width:365px){.buildPanel{padding:12px}.groups button{font-size:12px;padding:6px}.meta button{font-size:10.5px}.fast{gap:3px}.boardChoice button{font-size:12px}}
