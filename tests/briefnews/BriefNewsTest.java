@@ -1,0 +1,85 @@
+package cn.investdesk.mobile;
+
+import java.time.*;
+import org.json.*;
+
+public class BriefNewsTest {
+    static final String ID="sh600001", D="2026-12-30", URL="https://data.eastmoney.com/notices/detail/600001/AN202612291000000001.html";
+    static final LocalDate DAY=LocalDate.parse(D);
+    static final LocalDateTime NOW=DAY.atTime(13,50);
+    static int n;
+    static void ok(boolean b){if(!b)throw new AssertionError("case "+(n+1));n++;}
+    interface Action {void run() throws Exception;}
+    static void reject(Action a) throws Exception {
+        try {a.run();} catch(Exception e){n++;return;}
+        throw new AssertionError("expected rejection "+(n+1));
+    }
+    static JSONObject input() throws Exception {
+        return new JSONObject("{date:'2026-12-30',checks:[{id:'sh600001',confirmed:true,events:[]}]}");
+    }
+    static JSONObject event(String title) throws Exception {
+        return new JSONObject().put("title",title).put("url",URL).put("published","2026-12-29 21:10:00");
+    }
+    static JSONObject automatic(String title) throws Exception {
+        JSONObject item=event(title).put("provider","东方财富公告索引").put("id",ID)
+                .put("received",D+" 13:40:01").put("verified",D+" 13:41:00");
+        return new JSONObject().put("events",new JSONArray().put(item)).put("date",D)
+                .put("through",D+" 13:41:00").put("unknown",new JSONArray()).put("bulletins",new JSONArray());
+    }
+    static JSONObject result(JSONObject a,JSONObject b) throws Exception {
+        BriefNews.activate(a,b,NOW);
+        return BriefNews.check(ID,"样本公司",DAY,"专用设备");
+    }
+    public static void main(String[] args) throws Exception {
+        ok(BriefNews.allowed(URL));
+        ok(!BriefNews.allowed(URL+"?external=1"));
+        ok(!BriefNews.allowed(URL.replace("https:","http:")));
+        ok(!result(null,null).getBoolean("verified"));
+        JSONObject personal=BriefNews.manual(input(),null,NOW);
+        ok(result(null,personal).getBoolean("verified"));
+        ok(!BriefNews.check("sz000001","他股",DAY).getBoolean("verified"));
+        ok(!BriefNews.check(ID,"样本公司",DAY.plusDays(1)).getBoolean("verified"));
+        reject(()->BriefNews.manual(input(),null,DAY.atTime(14,0)));
+        reject(()->BriefNews.manual(input().put("date","2026-12-29"),null,NOW));
+        reject(()->BriefNews.manual(input().put("received","13:22:00"),null,NOW));
+        JSONObject bad=input();
+        bad.getJSONArray("checks").getJSONObject(0).put("confirmed",false);
+        reject(()->BriefNews.manual(bad,null,NOW));
+        JSONObject doc=input(), risk=event("被立案调查");
+        doc.getJSONArray("checks").getJSONObject(0).getJSONArray("events").put(risk);
+        JSONObject prior=BriefNews.manual(doc,null,NOW);
+        ok(result(null,BriefNews.manual(input(),prior,NOW)).getBoolean("veto"));
+        reject(()->BriefNews.manual(doc.put("verified",true),null,NOW));
+        doc.remove("verified");
+        risk.put("url",URL.replace("600001","600002"));
+        reject(()->BriefNews.manual(doc,null,NOW));
+        risk.put("url",URL).put("published",D+" 13:58:00");
+        reject(()->BriefNews.manual(doc,null,NOW));
+        ok(result(automatic("立案调查公告"),personal).getBoolean("veto"));
+        ok(!result(automatic("年度业绩预告"),null).getBoolean("verified"));
+        ok(result(automatic("年度业绩预告：预计亏损"),null).getBoolean("veto"));
+        ok(result(automatic("减持公告"),null).getInt("delta")==-5);
+        ok(result(automatic("重大合同终止"),null).getInt("delta")<0);
+        ok(result(automatic("业绩预增更正公告"),null).getInt("delta")==0);
+        JSONObject a=automatic("业绩预增公告");
+        a.getJSONArray("events").put(a.getJSONArray("events").getJSONObject(0));
+        JSONObject p=result(a,null);
+        ok(p.getInt("delta")==3 && p.getJSONArray("sources").length()==1);
+        JSONObject rss=event("全国规模以上工业利润增长").put("provider","国家统计局")
+                .put("url","https://www.stats.gov.cn/sj/zxfb/202612/t20261229_12345.html")
+                .put("received",D+" 13:40:01").put("verified",D+" 13:41:00");
+        a.getJSONArray("bulletins").put(rss);
+        ok(result(a,null).getInt("delta")==3);
+        rss.put("title","专用设备行业利润同比增长");
+        ok(result(a,null).getInt("delta")==4);
+        rss.put("verified",D+" 14:00:01");
+        ok(result(a,null).getInt("delta")==3);
+        a.getJSONArray("unknown").put(ID);
+        ok(!result(a,personal).getBoolean("verified"));
+        reject(()->result(automatic("样本").put("through",D+" 14:00:01"),null));
+        JSONObject late=automatic("业绩预增");
+        late.getJSONArray("events").getJSONObject(0).put("received",D+" 14:01:01");
+        ok(!result(late,null).getBoolean("verified"));
+        System.out.println("Brief news checks passed: "+n);
+    }
+}

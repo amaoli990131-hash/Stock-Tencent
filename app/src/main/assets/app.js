@@ -148,6 +148,8 @@ async function updateMini(){
 }
 function spin(){document.querySelectorAll('[data-do="refresh"]').forEach(x=>x.classList.toggle('spin',active||tab==='watch'?smallBusy:busy))}
 function refresh(){
+  if(!active&&tab==='brief'){brief.load();return}
+  if(!active&&tab==='home')brief.load();
   if(!active&&(tab==='home'||tab==='market'||tab==='beginner'))scan();
   updateMini();
   if(active)loadInfo(active,true,false);
@@ -194,6 +196,7 @@ function home(){
     <div class="summary">${s.ok?'沪深 A 股 · 已扫描 '+received.toLocaleString('en-US')+' 只':'沪深 A 股 · 全市场'}</div>
     ${wave}${indices()}</header>
   <section class="body mainlist">
+    ${brief.entry()}
     ${studio.quick()}
     <div class="meta"><button data-do="rules">${icon('timer',14)}${escape(studio.meta())}</button><button class="subtle" data-do="rules">${icon('info',14)}选股规则</button></div>
     ${s.ok?studio.summary():''}
@@ -420,7 +423,7 @@ function detail(id){
   const q=lookup(id),stock=Engine.isStock(id);
   const pairs=[['今开',price(id,q.open)],['最高',price(id,q.high)],['最低',price(id,q.low)],['昨收',price(id,q.prev)],['成交额',cash(q.amount)],['换手率',Number.isFinite(q.turnover)?fmt(q.turnover)+'%':'—']];
   if(stock)pairs.push(['市盈率',fmt(q.pe)],['市净率',fmt(q.pb)],['总市值',q.cap?fmt(q.cap)+'亿':'—']);
-  const p=tab==='beginner'?null:studio.list(rows,state()).find(p=>p.id===id);
+  const p=tab==='beginner'||tab==='brief'?null:studio.list(rows,state()).find(p=>p.id===id);
   const hist=bars[id];
   return `<header><div class="top">${tool('back','back','返回')}<b>${label(id)}</b><span>${id.slice(2)}</span><div class="push"></div>${star(id)}${tool('refresh','refresh','更新个股')}</div></header>
     <section class="body details">
@@ -479,9 +482,10 @@ function thumbnails(){
 function render(){
   let keep=active&&$('#chart')?.dataset.id===active?$('#chart'):null;
   if(!keep&&unmount){unmount();unmount=null}
-  nav.hidden=!!active;
+  nav.hidden=!!active||tab==='brief';
+  app.classList.toggle('briefPage',tab==='brief'&&!active);
   nav.innerHTML=Object.entries(pages).map(([k,v])=>`<button class="${k===tab?'current':''}" data-do="tab:${k}">${icon(k,23)}${v}</button>`).join('');
-  app.innerHTML=active?detail(active):({home,beginner,market,watch,diary}[tab])();
+  app.innerHTML=active?detail(active):({home,beginner,market,watch,diary,brief:brief.view}[tab])();
   if(!active&&tab==='home')thumbnails();
   if(active&&bars[active]?.bars?.length){
     const el=$('#chart');
@@ -550,12 +554,15 @@ function confirmRemoval(act){
 function goBack(){
   if(modal){close();return true}
   if(active){active='';render();window.scrollTo(0,lastY);if(returnSearch)search();returnSearch=false;return true}
+  if(tab==='brief'&&brief.back())return true;
   if(tab!=='home'){tab='home';render();window.scrollTo(0,0);resume();return true}
   return false;
 }
 function action(act){
   const [k,a]=act.split(':');
   switch(k){
+    case 'briefOpen':openBrief();break;
+    case 'brief':brief.action(act);break;
     case 'st':studio.action(act);break;
     case 'tab': if(a==='settings'){studio.action('st:library');break} tab=a;render();window.scrollTo(0,0);if(a==='watch')updateMini();else resume();break;
     case 'market':marketTab=a;render();break;
@@ -611,6 +618,7 @@ function action(act){
   }
 }
 app.addEventListener('change',ev=>{
+  if(tab==='brief'&&!active){brief.change(ev.target);return}
   if(ev.target.id==='easyMarket')easyMarket=ev.target.value;
   else if(ev.target.id==='easyOrder')easyOrder=ev.target.value;
   else return;
@@ -621,6 +629,7 @@ document.addEventListener('click',ev=>{
 });
 function resume(){
   if(document.hidden||tab==='diary'&&!active)return;
+  if(!active&&tab==='brief')return;
   const now=Date.now(),live=Engine.isTrading(now);
   if(!active&&tab!=='watch'){
     if(!busy&&(tab==='home'||tab==='market'||tab==='beginner')){
@@ -632,11 +641,23 @@ function resume(){
   if(auto&&now-lastSmall>=(live?60000:900000))updateMini();
 }
 window.onDeviceBack=()=>{const back=goBack();resume();return back};
-window.resumeDesk=resume;
-document.addEventListener('visibilitychange',resume);
+const brief=makeBrief({esc:escape,icon,fmt,pct,cls,cnDate,fetchJSON,sheet,toast,render,
+  visible:()=>tab==='brief'&&!active});
+function openBrief(date){
+  close();tab='brief';active='';returnSearch=false;
+  brief.open(date);window.scrollTo(0,0);
+}
+window.openBrief=openBrief;
+window.refreshBrief=brief.load;
+window.addEventListener('briefopen',ev=>openBrief(ev.detail?.date));
+window.addEventListener('briefchange',brief.load);
+window.resumeDesk=()=>{if(!document.hidden)brief.load();resume()};
+document.addEventListener('visibilitychange',window.resumeDesk);
 let lastTrading=Engine.isTrading();
 setInterval(()=>{
   if(document.hidden)return;
+  if(!active&&(tab==='brief'||tab==='home'))brief.tick();
+  if(!active&&tab==='brief')return;
   const live=Engine.isTrading();
   if(live!==lastTrading){
     lastTrading=live;render();if(auto)refresh();

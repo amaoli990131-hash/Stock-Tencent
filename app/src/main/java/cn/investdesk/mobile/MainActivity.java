@@ -1,6 +1,7 @@
 package cn.investdesk.mobile;
 
 import android.app.Activity;
+import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
@@ -17,6 +18,7 @@ public final class MainActivity extends Activity {
     private static final String HOST = "app.investdesk.invalid";
     private WebView page;
     private AppUpdates updates;
+    private BriefActions brief;
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -24,6 +26,8 @@ public final class MainActivity extends Activity {
         FrameLayout frame = new FrameLayout(this);
         frame.setBackgroundColor(Color.WHITE);
         page = new WebView(this);
+        brief = new BriefActions(this,page);
+        brief.intent(getIntent());
         page.setBackgroundColor(Color.rgb(245,248,247));
         frame.addView(page, new FrameLayout.LayoutParams(-1,-1));
         View top = new View(this);
@@ -56,7 +60,17 @@ public final class MainActivity extends Activity {
         s.setSupportMultipleWindows(false);
         page.setOverScrollMode(View.OVER_SCROLL_NEVER);
         page.setWebViewClient(new WebViewClient() {
+            @Override public void onPageFinished(WebView v,String url) {
+                if(("https://"+HOST+"/index.html").equals(url))brief.ready();
+            }
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                Uri u=r.getUrl();
+                if (r.isForMainFrame() && r.hasGesture() && "https".equals(u.getScheme())
+                        && HOST.equals(u.getAuthority()) && "GET".equals(r.getMethod())
+                        && u.getPath()!=null && u.getPath().startsWith("/brief/action/")) {
+                    brief.action(u);
+                    return true;
+                }
                 if (r.isForMainFrame() && r.hasGesture()
                     && ("https://" + HOST + "/check-update").equals(r.getUrl().toString())) {
                     updates.check(false);
@@ -69,7 +83,9 @@ public final class MainActivity extends Activity {
                     return missing();
                 try {
                     String path = u.getPath();
-                    if ("/directory".equals(path)) {
+                    if ("/brief/state".equals(path)) {
+                        return json(BriefTasks.state(getApplicationContext()).toString());
+                    } else if ("/directory".equals(path)) {
                         return json(Universe.load());
                     } else if ("/series".equals(path)) {
                         try {
@@ -110,7 +126,7 @@ public final class MainActivity extends Activity {
                         String id = u.getQueryParameter("id");
                         if (id != null && id.matches("(?:sh|sz)[0-9]{6}"))
                             return json(Market.history(id));
-                    } else if (path!=null && path.matches("/(index\\.html|(style|studio)\\.css|(studio|app|charts|engine|strategy|series|technical|beginner)\\.js)")) {
+                    } else if (path!=null && path.matches("/(index\\.html|(style|studio|brief)\\.css|(studio|app|charts|engine|strategy|series|technical|beginner|brief)\\.js)")) {
                         String mime=path.endsWith(".js")?"application/javascript":path.endsWith(".css")?"text/css":"text/html";
                         return new WebResourceResponse(mime,"UTF-8",getAssets().open(path.substring(1)));
                     }
@@ -140,10 +156,24 @@ public final class MainActivity extends Activity {
         });
     }
     @Override public void onBackPressed() { navigateBack(); }
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        brief.intent(intent);
+    }
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request,result,data);
+        if(result==RESULT_OK && data!=null)brief.result(request,data);
+    }
+    @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] results){
+        super.onRequestPermissionsResult(request,permissions,results);
+        brief.changed();
+    }
     @Override protected void onResume() {
         super.onResume();
         page.onResume();
         updates.resume();
+        brief.resume();
         page.evaluateJavascript("if(window.resumeDesk)window.resumeDesk()",null);
     }
     @Override protected void onPause() {
@@ -152,6 +182,7 @@ public final class MainActivity extends Activity {
         super.onPause();
     }
     @Override protected void onDestroy() {
+        brief.close();
         updates.close();
         page.destroy();
         super.onDestroy();

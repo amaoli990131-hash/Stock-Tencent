@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="cn.investdesk.briefstoretest">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36"/>
+    <application android:label="Brief Store Test" android:allowBackup="false" android:debuggable="true">
+        <activity android:name="cn.investdesk.mobile.PickTreeActivity" android:exported="false"/>
+    </application>
+    <instrumentation android:name="cn.investdesk.mobile.StoreInstrument" android:targetPackage="cn.investdesk.briefstoretest"/>
+</manifest>

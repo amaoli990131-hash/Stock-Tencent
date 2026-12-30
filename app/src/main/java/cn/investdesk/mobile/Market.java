@@ -31,7 +31,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.FutureTask;
+import java.util.Collections;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -49,7 +50,9 @@ public final class Market {
     private static final int MAX_BARS = 120;
     private static final int BATCH_SIZE = 400;
     private static final int MAX_SCAN = 7000;
-    private static final AtomicBoolean SCANNING = new AtomicBoolean();
+    private static final Object SCAN_LOCK = new Object();
+    private static FutureTask<String> inFlight;
+    private static Set<String> inFlightIds = Collections.emptySet();
 
     public static String scan(String ids) {
         String error = "{\"quotes\":[],\"source\":\"腾讯行情\",\"received\":0,\"total\":0,"
@@ -59,7 +62,37 @@ public final class Market {
         for (String id : ids.split(",", -1)) {
             if (!STOCK.matcher(id).matches() || !requested.add(id)) return error;
         }
-        if (!SCANNING.compareAndSet(false, true)) return error;
+        // Share only an identical in-flight snapshot. Do not reuse completed
+        // snapshots: the briefing has its own quote time and coverage checks.
+        FutureTask<String> task;
+        boolean owner = false;
+        synchronized (SCAN_LOCK) {
+            if (inFlight == null || inFlight.isDone()) {
+                inFlight = new FutureTask<>(() -> scanBatch(requested, error));
+                inFlightIds = requested;
+                owner = true;
+            } else if (!inFlightIds.equals(requested)) return error;
+            task = inFlight;
+        }
+        try {
+            if (owner) task.run();
+            return task.get(32, TimeUnit.SECONDS);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            return error;
+        } catch (java.util.concurrent.TimeoutException | ExecutionException | CancellationException ex) {
+            return error;
+        } finally {
+            synchronized (SCAN_LOCK) {
+                if (inFlight == task && task.isDone()) {
+                    inFlight = null;
+                    inFlightIds = Collections.emptySet();
+                }
+            }
+        }
+    }
+
+    private static String scanBatch(Set<String> requested, String error) {
         ExecutorService workers = Executors.newFixedThreadPool(3);
         try {
             List<Callable<Map<String, JSONObject>>> tasks = new ArrayList<>();
@@ -90,7 +123,6 @@ public final class Market {
             return error;
         } finally {
             workers.shutdownNow();
-            SCANNING.set(false);
         }
     }
 

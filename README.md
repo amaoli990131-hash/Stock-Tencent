@@ -1,10 +1,14 @@
-# 投研台 Android 1.3
+# 投研台 Android 1.4.0（本地试运行）
 
 投研台是一款个人研究用的安卓应用。从沪深交易所获取 A 股名单，分批获取行情，在手机上给符合条件的股票排序。无须注册、登录证券账户或让电脑保持开机。
 
+**1.4.0 新增[金股内参](docs/金股内参.md)**。在首页打开后可先看虚构示例。自动出刊默认关闭，开启后由安卓手机在交易日 14:00 独立筛选 0～2 只，记录入选依据并跟踪后续七个交易日。请在 13:40 前完成设置，首次使用建议提前准备数据。后台准时性和公开资料覆盖均有限，试运行结果不构成收益承诺。
+
+详见[逐项验收记录和真机复测清单](docs/金股内参验收记录.md)。此版仍需在目标手机验证锁屏调度和真实数据覆盖。
+
 ## 安装与使用
 
-1. 将 `InvestDesk-1.3.1.apk` 传到手机，用系统文件管理器打开并安装。支持 Android 8.0 及以上系统，需使用较新的 Android 系统 WebView。手机若有应用安装限制，请遵循系统或设备管理方的要求。
+1. 将本地试运行包 `InvestDesk-1.4.0.apk` 传到手机，用系统文件管理器打开并安装。已安装 1.3.1 的用户可用同签名新版覆盖安装，保留原有数据。继续使用 `InvestDesk-1.3.1.apk` 时仍可使用原有功能。支持 Android 8.0 及以上系统，需使用较新的 Android 系统 WebView。手机若有应用安装限制，请遵循系统或设备管理方的要求。
 2. 连接网络，打开“投研台”。首页会显示扫描状态、报价时间和沪深 A 股数量。首次打开可能要多等几秒。全市场行情耗流量，建议连接 Wi-Fi。
 3. 首页默认“质量成长”。可直接切换低估值蓝筹、质量成长、现金奶牛和低估值高股息。点右侧“策略库”或底部“策略”选择现成策略，点左上方的当前策略名进入预设详情。前 10 名按当前条件计算，符合条件的股票不足 10 只时按实际数量展示。
 4. 小图表示最近约 20 个交易日的收盘走势，盘中当日点可能随最新报价变化。右边的百分比是当日涨跌幅，两者颜色可能不同。点“选股规则”可以查看计分方法和关闭每分钟更新。
@@ -12,6 +16,8 @@
 6. “记持仓”用于手工登记数量和成本，盈亏估算不含费用。“写笔记”可保存观察计划或复盘。记录仅保存在本机，清除应用数据或卸载会丢失。
 
 ## 更新应用
+
+1.4.0 按本地 APK 试运行，以下应用内检查更新说明仅适用于已在 GitHub 发布正式版的情况。若系统提示签名冲突，请保留现有应用，不要卸载或清除数据。金股内参的独立备份不包含原有持仓、笔记或自选。
 
 如果 1.1.1 或 1.2.0 报“下载或安装包校验失败”，可用浏览器打开[最新正式版](https://github.com/amaoli990131-hash/Stock-Tencent/releases/latest)，下载对应的 APK，或将电脑上的同签名 APK 传到手机，用系统文件管理器覆盖安装。无需卸载或清除应用数据。
 
@@ -55,7 +61,7 @@
 
 ## 数据来源与局限
 
-名单按[上交所](https://www.sse.com.cn/assortment/stock/list/share/)及[深交所](https://www.szse.cn/market/product/stock/list/index.html)的公开数据获取。全市场扫描使用腾讯行情，个别报价及日线还可使用东方财富，财报摘要使用东方财富。全市场历史日线还使用搜狐，随包历史快照含少量宝数数据。查询会将证券代码发送给相应数据源，持仓成本、数量及笔记不随查询发送。公开接口可能限流、改版或停止服务。不存在后台常驻选股、云同步或交易接口。
+名单按[上交所](https://www.sse.com.cn/assortment/stock/list/share/)及[深交所](https://www.szse.cn/market/product/stock/list/index.html)的公开数据获取。全市场扫描使用腾讯行情，个别报价及日线还可使用东方财富，财报摘要使用东方财富。全市场历史日线还使用搜狐，随包历史快照含少量宝数数据。查询会将证券代码发送给相应数据源，持仓成本、数量及笔记不随查询发送。公开接口可能限流、改版或停止服务。金股内参可按需运行定时任务，使用东方财富公告索引和国家统计局公开快讯。应用不提供云同步或交易接口。
 
 代码按北京时间判断沪深竞价时段，参考[上交所交易规则](https://www.sse.com.cn/lawandrules/sselawsrules2025/trade/universal/c/c_20260424_10816492.shtml)和[深交所投资者说明](https://www.szse.cn/www/investor/knowledge/stock/deal/t20190626_568129.html)。内置[2026 年](https://www.sse.com.cn/disclosure/dealinstruc/closed/c/c_20251222_10802510.shtml)和[2027 年](https://www.sse.com.cn/disclosure/dealinstruc/closed/c/c_20261224_10842072.shtml)休市安排。后续年份需要补充假日表，未覆盖的节假日会依赖行情时效检查，可能暂停排名。
 
@@ -65,7 +71,7 @@
 
 
 - 建议收盘后使用 `python tools/history.py --binary` 生成快速加载的日线快照。已有当天完整下载缓存时可加 `--pack-only`。同时存在两种快照时优先使用 history.bin。可用 `.\tests\factors\test.ps1 -RefreshAsset` 预置财务数据。应用会复用最近两周已取得的收盘行情，缺失交易日仍需联网。筛选用时从全市场报价就绪后开始，包含本次所需的数据准备和排名，不含打开应用、先前预读和后续小图加载。
-- 使用 JDK 17 或 21、Android SDK 36、Gradle 8.14 和 Android Gradle Plugin 8.11.1。应用采用原生 Java 网络层与仅加载内置页面的 WebView，声明 INTERNET 和 REQUEST_INSTALL_PACKAGES 权限，后者用于请求系统安装已验证的新版。
+- 使用 JDK 17 或 21、Android SDK 36、Gradle 8.14 和 Android Gradle Plugin 8.11.1。应用采用原生 Java 网络层与仅加载内置页面的 WebView。联网和安装更新分别使用 INTERNET、REQUEST_INSTALL_PACKAGES。金股内参另声明重启接收、闹钟、前台数据同步服务、唤醒和通知权限。详见[设置与测试](docs/金股内参.md)。
 - Windows PowerShell 运行 `.\build.ps1` 生成个人签名安装包到 dist。缓存齐备时可用 `.\build.ps1 -Offline`。也可通过 Android Studio 导入项目，或运行 `.\gradlew.bat assembleDebug`。
 - 原签名材料在构建电脑当前用户的 `%LOCALAPPDATA%\InvestDeskMobile\signing`，口令使用 Windows 用户保护。不要公开此目录，注意备份。后续覆盖升级需使用同一签名和应用 ID。源码压缩包不含私钥。
 - `node --test tests/*.test.js` 执行引擎及图表测试。移动端图表交互测试使用 Playwright 与 CHART_CHROME 和 SERIES_CHROME 指定的 Chromium 浏览器。分别运行 tests 下 market、factors、events、extreme 和 daily 目录的 test.ps1 验证网络层，传入 `-Live` 可执行实网测试，需联网。可用 Python 3.10+ 安装 requests、openpyxl 后运行 `python tools/universe.py --check-cninfo` 更新随包目录。

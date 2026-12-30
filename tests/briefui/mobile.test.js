@@ -1,0 +1,219 @@
+'use strict';
+// Set BRIEF_CHROME to Google Chrome/Edge and install playwright to run.
+const test=require('node:test'),assert=require('node:assert/strict'),path=require('node:path');
+let chromium;
+try{({chromium}=require('playwright'))}catch{}
+const base='https://app.investdesk.invalid', dir=path.join(__dirname,'../../app/src/main/assets');
+const today='2026-12-30';
+const pick={id:'sh600000',board:'沪市主板',price:18.60,name:'示例智造',quoteTime:'14:08:25',baseScore:72.456,delta:2,score:74.456,
+  low:16.8,high:19.8,reason:'业绩增长，现价高于二十日均线。',risk:'交付周期存在不确定性。',
+  sources:[{title:'订单公告',provider:'示例',url:'https://example.org/info',published:'13:00',received:'13:10',verified:'13:20'},
+    {title:'示例行业统计',provider:'国家统计局',url:'https://www.stats.gov.cn/sj/zxfb/202612/t20261229_1966200.html',
+     published:'2026-12-29 15:00:00',received:'2026-12-30 13:41:20',verified:'2026-12-30 13:41:22'}],
+  review:{status:'tracking',days:3,high:8,low:-2}};
+const issue={mode:'trial',date:today,completed:'14:09:01',status:'published',reason:'测试记录',unchecked:1,missing:2,vetoed:1,excluded:4,
+  rule:'试验版',total:5200,valid:5010,eligible:3,picks:[pick,{...pick,id:'sz300001',name:'示例光学',price:22,
+    comment:'本地测试点评',review:{status:'done',days:7,high:6,low:-1.1,close:1.12},
+    sources:[{title:'<img src="test">',url:'javascript:alert(1)'}]}]};
+const demo={...issue,mode:'demo',date:'2026-11-03',picks:[{...pick,name:'纯示例'}]};
+const fixture={enabled:true,notify:false,exact:false,running:false,today,next:'今天 14:00',news:'待核查',demo,
+  issues:[issue,demo,{date:'2026-12-29',status:'insufficient',reason:'关键公告无法核实',mode:'trial',picks:[]}],
+  summary:{done:1,pending:0,tracking:1,up:1,avg:1.12,worst:-1.1,hit:1,emptyDays:0,validDays:1},
+  backup:{configured:true,pending:true,last:'2026-12-29 15:00:00',folder:'投研台备份',error:'权限已失效'}};
+const options={skip:!chromium||!process.env.BRIEF_CHROME};
+async function openPage(t,width){
+  const state=structuredClone(fixture);
+  const browser=await chromium.launch({executablePath:process.env.BRIEF_CHROME,headless:true});
+  t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width,height:780},isMobile:true,hasTouch:true});
+  await page.clock.setFixedTime(new Date(today+'T15:30:00+08:00'));
+  const errors=[];
+  page.on('pageerror',err=>errors.push(err.message));
+  page.setDefaultTimeout(3500);
+  await page.route('**/*',route=>{
+    const u=new URL(route.request().url()),file=u.pathname.slice(1);
+    if(u.origin!==base)return route.abort();
+    if(file==='brief/state')return route.fulfill({json:state});
+    if(/^[a-z]+\.(html|css|js)$/.test(file))return route.fulfill({path:path.join(dir,file)});
+    return route.fulfill({json:{}});
+  });
+  const click=key=>page.locator('[data-do="'+key+'"]').first().click();
+  const text=()=>page.locator('#app').innerText();
+  const back=()=>page.evaluate(()=>window.onDeviceBack());
+  async function check(name){
+    assert.deepEqual(errors,[]);
+    assert.ok(await page.evaluate(()=>document.body.scrollWidth<=window.innerWidth),name);
+    if(process.env.BRIEF_SHOTS)await page.screenshot({path:path.join(process.env.BRIEF_SHOTS,name+'.png'),fullPage:true});
+  }
+  await page.goto(base+'/index.html');
+  await page.locator('.jb-entry').waitFor();
+  return {page,state,errors,click,text,back,check};
+}
+test('内参 · WebView 窄屏、往期、导航、备份与模拟隔离',options,async t=>{
+  const {page,state,errors,click,text,back,check}=await openPage(t,320);
+  await check('home');
+  await click('briefOpen');
+  await page.locator('.jb-name').waitFor();
+  await check('today');
+  const value=await text();
+  assert.ok(value.indexOf('为什么入选')<value.indexOf('主要风险')&&value.indexOf('主要风险')<value.indexOf('交易日价格区间'));
+  assert.match(value,/14:09:01/);assert.match(value,/14:08:25/);assert.match(value,/剔除 1 只/);
+  assert.match(value,/引自国家统计局网站 www.stats.gov.cn/);
+  await click('brief:audit');assert.match(await text(),/74\.46/);
+  assert.match(await text(),/2026-12-30 13:41:22/);
+  assert.equal(await page.locator('.jb-source').nth(1).getAttribute('href'),'/brief/action/source?date='+today+'&pick=0&index=1');
+  await check('sources');
+  await click('brief:pick:1');await click('brief:audit');await check('second');
+  assert.match(await text(),/高于区间上限/);assert.match(await text(),/\+1.12%/);
+  assert.equal(await page.locator('img,.jb-source').count(),0);
+  await click('detail:sz300001');await back();assert.match(await text(),/本地测试点评/);
+  await click('brief:archive');await check('archive');
+  assert.match(await text(),/期末上涨占比\s*100\.00%/);
+  assert.match(await text(),/失败日[^0-9]*1 天/); // Fallback for state without failedDays, excluding demo.
+  assert.equal(await page.locator('.jb-item').count(),2);assert.doesNotMatch(await text(),/纯示例/);
+  await page.locator('#jb-date').fill('2026-12-29');assert.equal(await page.locator('.jb-item').count(),1);
+  await click('brief:issue:2026-12-29');assert.match(await text(),/数据不足/);
+  await back();assert.equal(await page.locator('#jb-date').inputValue(),'2026-12-29');
+  await click('brief:settings');await check('settings');
+  for(const path of ['disable','notify','exact','folder','backup','restore','news','prepare'])assert.equal(await page.locator('a[href="/brief/action/'+path+'"]').count(),1);
+  await back();await click('brief:demo');await check('demo');
+  assert.match(await text(),/模拟数据/);assert.equal(await page.locator('[data-do^="detail:"],.jb-source').count(),0);
+  await back();await back();
+  state.issues=[];state.enabled=false;state.backup={configured:false};
+  await page.evaluate(()=>window.dispatchEvent(new Event('briefopen')));
+  await page.locator('a[href="/brief/action/enable"]').waitFor();await check('initial');
+  await click('brief:rules');await page.locator('.sheet.briefRules').waitFor();
+  const rules=await page.locator('.sheet.briefRules').innerText();
+  assert.match(rules,/最多加 4 分或减 6 分/);
+  assert.match(rules,/减 5 分.*加 3 分/);
+  assert.match(rules,/减 1 分.*加 1 分/);
+  assert.doesNotMatch(rules,/最多加减 10 分/);
+  await check('rules');
+  await back();assert.match(await text(),/设置本地自动备份/);
+  state.issues=[{date:today,mode:'trial',status:'missed',reason:'预定时段内未启动'}];
+  await page.evaluate(()=>window.dispatchEvent(new Event('briefchange')));
+  await page.getByText('预定时段内未启动').waitFor();
+  assert.equal(await page.locator('.jb-name').count(),0);
+  // Keep yesterday's screen in memory and tap yesterday's result after midnight.
+  const nextDay='2026-12-31';
+  await page.clock.setFixedTime(new Date(nextDay+'T00:01:00+08:00'));
+  state.today=nextDay;
+  state.issues=[issue];
+  const notification=d=>page.evaluate(date=>window.dispatchEvent(
+    new CustomEvent('briefopen',{detail:{date}})),d);
+  await notification(today);
+  await page.locator('.jb-name').waitFor();
+  assert.equal(await page.locator('.jb-top h1').innerText(),'往期内参');
+  assert.match(await text(),/2026-12-30/);
+  await click('brief:audit');
+  assert.equal(await page.locator('.jb-source').nth(1).getAttribute('href'),'/brief/action/source?date='+today+'&pick=0&index=1');
+  await check('overnight');
+  await notification(nextDay);
+  await page.locator('a[href="/brief/action/enable"]').waitFor();
+  assert.equal(await page.locator('.jb-top h1').innerText(),'金股内参');
+  assert.equal(await page.locator('.jb-name').count(),0);
+  assert.deepEqual(errors,[]);
+});
+
+// Measure the painted segment, including subpixel rounding, rather than its CSS variable.
+async function checkRange(page,position,marker){
+  const track=page.locator('.jb-track');
+  assert.equal(await track.getAttribute('aria-label'),marker);
+  assert.equal(await track.locator('b').innerText(),marker);
+  const rail=await track.boundingBox(),fill=await track.locator('i').boundingBox();
+  assert.ok(rail.width>0);
+  assert.ok(Math.abs(fill.x+fill.width-(rail.x+rail.width*position))<0.5,
+    '区间圆点应位于 '+position*100+'%');
+  const label=await track.locator('b').boundingBox();
+  assert.ok(label.x>=0 && label.x+label.width<=page.viewportSize().width,'区间标注不能超出屏幕');
+}
+
+for(const width of [360,412])test('内参 · '+width+' 像素、130% 字体、价格区间及空记录',options,async t=>{
+  const {page,state,click,text,check}=await openPage(t,width);
+  const refresh=()=>page.evaluate(()=>window.refreshBrief());
+  const maxLoss=page.locator('.jb-stats>div').filter({hasText:'最多下跌'}).locator('b');
+  await click('briefOpen');
+  await refresh();
+  await page.locator('.jb-name').waitFor();
+  assert.equal(await page.evaluate(()=>window.innerWidth),width);
+  assert.match(await text(),/最低 16\.80/);
+  assert.match(await text(),/最高 19\.80/);
+  assert.equal(await maxLoss.innerText(),'2.00%');
+  await checkRange(page,0.6,'入选 18.60');
+  await check('today-'+width);
+
+  const headingSize=()=>page.locator('.jb-top h1').evaluate(el=>parseFloat(getComputedStyle(el).fontSize));
+  const initial=await headingSize();
+  await page.addStyleTag({content:'body{-webkit-text-size-adjust:130%!important}'});
+  assert.ok(await headingSize()>=initial*1.29,'移动端文字应实际放大');
+  await checkRange(page,0.6,'入选 18.60');
+  await click('brief:audit');
+  await check('sources-'+width+'-large');
+  await click('brief:pick:1');
+  assert.equal(await maxLoss.innerText(),'1.10%');
+  await checkRange(page,1,'高于区间上限 · 22.00');
+  await check('above-'+width+'-large');
+  await click('brief:pick:0');
+  const p=state.issues[0].picks[0];
+  p.price=16;
+  p.review.low=1.4;
+  await refresh();
+  assert.equal(await maxLoss.innerText(),'0.00%','全程高于入选价，最多下跌应为零');
+  await checkRange(page,0,'低于区间下限 · 16.00');
+  p.low=p.high=p.price=18.6;
+  p.review.low=null;
+  await refresh();
+  assert.equal(await maxLoss.innerText(),'—','缺失最低价不能显示为零跌幅');
+  await checkRange(page,0.5,'入选 18.60');
+  assert.match(await text(),/最低 18\.60/);
+  assert.match(await text(),/最高 18\.60/);
+  await check('flat-'+width+'-large');
+  p.price=19;
+  await refresh();
+  await checkRange(page,1,'高于区间上限 · 19.00');
+  p.low=null;
+  await refresh();
+  assert.equal(await page.locator('.jb-track').count(),0);
+  assert.match(await text(),/历史价格数据不足/);
+  assert.doesNotMatch(await text(),/NaN|Infinity/);
+  await click('brief:settings');
+  await check('settings-'+width+'-large');
+  await click('brief:today');
+
+  state.issues=[{...issue,status:'empty',reason:'今日没有股票通过全部筛选条件。',eligible:0,
+    unchecked:0,missing:0,vetoed:0,excluded:0,picks:[]},
+    {date:'2026-12-29',mode:'trial',status:'timeout',reason:'筛选超时',picks:[]},
+    {date:'2026-12-28',mode:'trial',status:'insufficient',reason:'资料未核实',picks:[]},
+    {date:'2026-12-25',mode:'trial',status:'missed',reason:'错过时段',picks:[]}];
+  state.summary={count:0,done:0,pending:0,tracking:0,up:0,avg:null,worst:null,hit:0,emptyDays:1,validDays:1,failedDays:3};
+  await refresh();
+  assert.equal(await page.locator('.jb-empty h2').innerText(),'今日无股票达标');
+  assert.equal(await page.locator('.jb-name,.jb-track,.jb-picks,.jb-stats').count(),0);
+  assert.doesNotMatch(await text(),/示例智造|数据不足|筛选超时/);
+  await check('empty-'+width+'-large');
+  await click('brief:archive');
+  const summary=page.locator('.jb-card').first();
+  assert.match(await summary.innerText(),/期末上涨占比\s*暂无样本/);
+  assert.match(await summary.innerText(),/无达标股 \/ 有效筛选日\s*1 \/ 1 天/);
+  assert.match(await summary.innerText(),/失败日[^0-9]*3 天/);
+  assert.doesNotMatch(await summary.innerText(),/\d+\.?\d*%|NaN|Infinity/);
+  assert.equal(await page.locator('.jb-item').count(),4);
+  assert.match(await page.locator('.jb-item').first().innerText(),/无股票达标/);
+  await check('summary-'+width+'-large');
+  // Having recommendations does not imply a completed seven-session sample.
+  state.issues=[{...issue,date:'2026-12-29',picks:[pick,{...issue.picks[1],review:{status:'pending',days:7}}]}];
+  Object.assign(state.summary,{count:2,tracking:1,pending:1,emptyDays:0,failedDays:0});
+  await refresh();
+  assert.match(await summary.innerText(),/暂无样本/);
+  assert.match(await summary.innerText(),/跟踪中 1 只/);
+  assert.match(await summary.innerText(),/待核实 1 只/);
+  assert.doesNotMatch(await summary.innerText(),/\d+\.?\d*%|NaN|Infinity/);
+  state.issues=[];
+  Object.assign(state.summary,{count:0,tracking:0,pending:0,validDays:0});
+  await refresh();
+  assert.match(await text(),/暂无往期记录/);
+  assert.match(await summary.innerText(),/暂无样本/);
+  assert.match(await summary.innerText(),/失败日[^0-9]*0 天/);
+  assert.doesNotMatch(await summary.innerText(),/\d+\.?\d*%|NaN|Infinity/);
+  await check('archive-'+width+'-large');
+});
