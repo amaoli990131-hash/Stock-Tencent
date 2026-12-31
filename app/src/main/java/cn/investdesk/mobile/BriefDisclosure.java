@@ -139,6 +139,10 @@ public final class BriefDisclosure {
             String raw = code.optString("stock_code","");
             String market = code.optString("market_code","");
             if (!kind.isEmpty() && !Arrays.asList(kind.split(",")).contains("A")) continue;
+            // This feed mixes WA identifiers (e.g. A22350) into ann_type=A.
+            // They cannot identify a listed six-digit SH/SZ share. Still check
+            // all other symbols attached to this same announcement.
+            if (Arrays.asList(kind.split(",")).contains("WA") && raw.matches("A[0-9]{5}")) continue;
             require(raw.matches("[0-9]{6}"));
             boolean sh = SH.matcher(raw).matches();
             if (!sh && !SZ.matcher(raw).matches()) {
@@ -160,9 +164,31 @@ public final class BriefDisclosure {
         return date.format(BriefCalendar.STAMP);
     }
 
+    // The index can move display_time by milliseconds on repeated reads, even
+    // across a second boundary. Never tolerate a change in owner, order, title,
+    // or eligibility. Retain the first observation and its original timestamp.
+    private static boolean stableHead(String saved,JSONArray rows,LocalDateTime since,LocalDateTime received)
+            throws JSONException {
+        JSONArray prior=new JSONArray(saved);
+        if(prior.length()!=rows.length())return false;
+        for(int i=0;i<rows.length();i++){
+            JSONObject a=prior.getJSONObject(i), b=rows.getJSONObject(i);
+            String old=a.optString("display_time",""), fresh=b.optString("display_time","");
+            if(!old.equals(fresh)){
+                LocalDateTime first=displayTime(old), second=displayTime(fresh);
+                if(first==null || second==null || first.isAfter(since)!=second.isAfter(since)
+                        || first.isAfter(received)!=second.isAfter(received)
+                        || Duration.between(first,second).abs().compareTo(Duration.ofSeconds(1))>=0)return false;
+                a.put("display_time",fresh);
+            }
+            if(!a.toString().equals(b.toString()))return false;
+        }
+        return true;
+    }
+
     static JSONObject collect(LocalDate day, Pages source, Clock clock) throws Exception {
         LocalDateTime since = BriefCalendar.previous(day).atTime(14,0);
-        LocalDateTime last = null;
+        LocalDateTime last = null, firstReceived = null;
         int count = -1, pages = 1;
         String anchor = null;
         Set<String> ids = new HashSet<>(), unknown = new TreeSet<>();
@@ -177,7 +203,7 @@ public final class BriefDisclosure {
             if (k == 1) {
                 count = integer(page,"total_hits");
                 pages = (count + SIZE - 1) / SIZE;
-                if (pages > 1) anchor = rows.toString();
+                if (pages > 1) { anchor=rows.toString(); firstReceived=received; }
             }
             for (int i=0; i<rows.length(); i++) {
                 JSONObject item = rows.getJSONObject(i);
@@ -211,7 +237,7 @@ public final class BriefDisclosure {
             // unchanged. Verify the head again. Never return a partial batch.
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
             JSONObject first = checkedPage(source.page(1),1,count);
-            require(anchor.equals(first.getJSONArray("list").toString()));
+            require(stableHead(anchor,first.getJSONArray("list"),since,firstReceived));
         }
         LocalDateTime verified = LocalDateTime.now(clock);
         require(verified.toLocalDate().equals(day) && !verified.isBefore(last));

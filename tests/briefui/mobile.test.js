@@ -21,12 +21,16 @@ const fixture={enabled:true,notify:false,exact:false,running:false,today,next:'�
   summary:{done:1,pending:0,tracking:1,up:1,avg:1.12,worst:-1.1,hit:1,emptyDays:0,validDays:1},
   backup:{configured:true,pending:true,last:'2026-12-29 15:00:00',folder:'投研台备份',error:'权限已失效'}};
 const options={skip:!chromium||!process.env.BRIEF_CHROME};
-async function openPage(t,width){
+async function openPage(t,width,clock){
   const state=structuredClone(fixture);
   const browser=await chromium.launch({executablePath:process.env.BRIEF_CHROME,headless:true});
   t.after(()=>browser.close());
   const page=await browser.newPage({viewport:{width,height:780},isMobile:true,hasTouch:true});
-  await page.clock.setFixedTime(new Date(today+'T15:30:00+08:00'));
+  if(clock){
+    const at=new Date(today+'T'+clock+'+08:00');
+    await page.clock.install({time:new Date(+at-10000)});
+    await page.clock.pauseAt(at);
+  }else await page.clock.setFixedTime(new Date(today+'T15:30:00+08:00'));
   const errors=[];
   page.on('pageerror',err=>errors.push(err.message));
   page.setDefaultTimeout(3500);
@@ -49,6 +53,125 @@ async function openPage(t,width){
   await page.locator('.jb-entry').waitFor();
   return {page,state,errors,click,text,back,check};
 }
+const missed={date:today,mode:'trial',status:'missed',completed:'14:10:00',
+  reason:'截止前没有运行记录，不使用事后行情补选。',picks:[]};
+const supplementPath='a[href="/brief/action/supplement"]';
+test('内参 · 当日可补选，展示进度、失败重试与原始记录',options,async t=>{
+  const {page,state,click,text,check,back}=await openPage(t,360);
+  const refresh=()=>page.evaluate(()=>window.refreshBrief());
+  await page.clock.setFixedTime(new Date(today+'T14:22:00+08:00'));
+  Object.assign(state,{issues:[missed],next:'下期 2026-12-31 14:00 · 北京时间',canSupplement:true,
+    message:'已记录未完成的交易日，未补选股票。'});
+  await refresh();
+  assert.match(await page.locator('.jb-entry').innerText(),/今日可补选/);
+  await click('briefOpen');await refresh();
+  const run=page.locator(supplementPath);
+  assert.equal(await run.innerText(),'立即补选');
+  assert.match(await text(),/错过本期/);
+  assert.match(await text(),/当前行情/);
+  assert.doesNotMatch(await text(),/不使用事后行情|未补选股票|尝试出刊/);
+  const bound=await run.boundingBox();
+  assert.ok(bound.height>=44&&bound.y+bound.height<=page.viewportSize().height);
+  await check('supplement-missed');
+  Object.assign(state,{canSupplement:false,supplementing:true,running:true,message:'正在核对补选公告…'});
+  await refresh();
+  assert.match(await text(),/正在补选/);
+  assert.match(await text(),/正在核对补选公告/);
+  assert.equal(await page.locator(supplementPath+',a[href="/brief/action/run"]').count(),0);
+  await check('supplement-running');
+  Object.assign(state,{canSupplement:true,supplementing:false,running:false,message:'',supplementError:'公告请求超时，请检查网络后重试。'});
+  await refresh();
+  assert.equal(await run.innerText(),'重试补选');
+  assert.match(await text(),/公告请求超时/);
+  await check('supplement-retry');
+  const success={...issue,supplement:true,delayed:true,started:'14:21:01',completed:'14:21:50',
+    newsThrough:'14:21:13',original:missed,quoteBasis:'live',picks:[{...pick,quoteTime:'14:21:35'}]};
+  // Defend against a stale eligibility flag after a successful publication.
+  Object.assign(state,{issues:[success],supplementError:''});
+  state.summary.supplements=1;
+  await refresh();
+  assert.equal(await run.count(),0);
+  assert.match(await text(),/14:21:50 完成/);
+  assert.match(await text(),/盘中行情/);
+  assert.match(await text(),/14:21:35 报价/);
+  assert.doesNotMatch(await text(),/延迟出刊|尝试出刊|不使用事后行情/);
+  await check('supplement-live');
+  await click('brief:audit');
+  assert.match(await text(),/公告核对截至\s*14:21:13/);
+  assert.match(await text(),/开始补选\s*14:21:01/);
+  assert.match(await text(),/补选完成\s*14:21:50/);
+  assert.match(await text(),/原运行记录[\s\S]*错过本期[\s\S]*14:10:00/);
+  assert.doesNotMatch(await text(),/不使用事后行情/);
+  await check('supplement-proof');
+  await click('brief:archive');
+  assert.match(await text(),/其中手动补选\s*1 期/);
+  assert.equal(await page.locator('.jb-item .jb-edition').innerText(),'补选');
+  assert.match(await text(),/14:21:50 补选完成/);
+  await click('brief:issue:'+today);
+  assert.match(await text(),/盘中行情/);
+  assert.equal(await run.count(),0);
+  await back();await back();
+  await click('brief:rules');
+  assert.match(await page.locator('.sheet.briefRules').innerText(),/当天有效/);
+  await back();
+  state.issues=[{...success,quoteBasis:'close',completed:'15:22:22',status:'empty',picks:[],reason:'无达标股票'}];
+  await refresh();
+  assert.match(await text(),/当日收盘行情/);
+  assert.match(await text(),/今日无股票达标/);
+  assert.equal(await run.count(),0);
+  assert.equal(await page.locator('.jb-name').count(),0);
+  await check('supplement-empty');
+});
+test('内参 · 未开启自动出刊、超时和数据不足可补选，往期与休市日禁用',options,async t=>{
+  const {page,state,click,text,check,back}=await openPage(t,320);
+  const refresh=()=>page.evaluate(()=>window.refreshBrief());
+  Object.assign(state,{issues:[],enabled:false,next:'',afterClose:true,canSupplement:true});
+  await click('briefOpen');await refresh();
+  await page.addStyleTag({content:'body{-webkit-text-size-adjust:130%!important}'});
+  const run=page.locator(supplementPath);
+  assert.equal(await run.innerText(),'立即补选');
+  assert.match(await text(),/当日收盘行情/);
+  assert.equal(await page.locator('a[href="/brief/action/enable"]').count(),1);
+  await check('supplement-disabled-320-large');
+  for(const status of ['timeout','insufficient']){
+    state.issues=[{...missed,status,reason:'前次未能出刊，今日不再补选。'}];
+    await refresh();
+    assert.equal(await run.innerText(),'立即补选');
+    assert.doesNotMatch(await text(),/不再补选/);
+  }
+  state.issues=[{...missed,date:'2026-12-29'}];
+  await refresh();
+  await click('brief:archive');await click('brief:issue:2026-12-29');
+  assert.match(await text(),/错过本期/);
+  assert.equal(await run.count(),0);
+  await back();await back();
+  state.canSupplement=false;
+  await refresh();
+  assert.equal(await run.count(),0);
+  await check('supplement-unavailable');
+});
+test('内参 · 停留页面跨越 14:10、收盘及午夜时更新补选入口',options,async t=>{
+  const {page,state,click,text}=await openPage(t,360,'14:09:56');
+  Object.assign(state,{issues:[],canSupplement:false,afterClose:false});
+  await click('briefOpen');await page.evaluate(()=>window.refreshBrief());
+  const run=page.locator(supplementPath);
+  assert.equal(await run.count(),0);
+  assert.equal(await page.locator('a[href="/brief/action/run"]').count(),1);
+  Object.assign(state,{issues:[missed],canSupplement:true});
+  await page.clock.fastForward(5000);
+  await run.waitFor();
+  assert.match(await text(),/当前行情/);
+  state.afterClose=true;
+  await page.clock.fastForward(50*60000);
+  await page.locator('.jb-supplement').getByText(/当日收盘行情/).waitFor();
+  await page.clock.fastForward(9*3600000-4000);
+  await page.evaluate(()=>window.refreshBrief());
+  assert.equal(await run.count(),1);
+  Object.assign(state,{today:'2026-12-31',canSupplement:false,afterClose:false});
+  await page.clock.fastForward(5000);
+  await run.waitFor({state:'detached'});
+  assert.doesNotMatch(await text(),/错过本期|立即补选/);
+});
 test('内参 · 只展示核实通过的股票，全部缺失时显示数据不足',options,async t=>{
   const {page,state,click,text,check}=await openPage(t,360);
   state.issues=[{...issue,delayed:true,eligible:1,excluded:1,missing:0,vetoed:0,picks:[pick],

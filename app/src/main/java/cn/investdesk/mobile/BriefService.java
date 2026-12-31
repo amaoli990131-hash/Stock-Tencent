@@ -36,7 +36,7 @@ public final class BriefService extends Service {
     @Override public void onCreate(){
         super.onCreate();
         try {
-            startForeground(PROGRESS,notification(this,"金股内参 · 正在筛选","核对行情和公告，14:10 前结束",true,BriefCalendar.today().toString()));
+            startForeground(PROGRESS,notification(this,"金股内参 · 正在筛选","正在核对沪深行情和公告",true,BriefCalendar.today().toString()));
             wake=getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"InvestDesk:Brief");
             wake.acquire(610000L);
         }catch(RuntimeException restricted){
@@ -50,10 +50,13 @@ public final class BriefService extends Service {
         if(stopped||running)return START_NOT_STICKY;
         running=true;
         boolean manual=intent!=null&&intent.getBooleanExtra("manual",false);
-        BriefTasks.scan(getApplicationContext(),manual,()->stopped,()->new Handler(Looper.getMainLooper()).post(()->{
+        String date=intent==null?null:intent.getStringExtra("supplementDate");
+        Runnable done=()->new Handler(Looper.getMainLooper()).post(()->{
             running=false;
             stopSelfResult(latestStart);
-        }));
+        });
+        if(date!=null)BriefTasks.supplement(getApplicationContext(),date,()->stopped,done);
+        else BriefTasks.scan(getApplicationContext(),manual,()->stopped,done);
         return START_NOT_STICKY;
     }
     @Override public void onTimeout(int id,int type){stopped=true;stopSelf();}

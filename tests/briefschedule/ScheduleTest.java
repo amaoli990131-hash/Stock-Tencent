@@ -143,8 +143,45 @@ public final class ScheduleTest {
         enable(c,true);
         check(c.message.contains("未能安排"),"show job rejection");
     }
+    static void supplements() {
+        Context c=new Context();
+        for(String time:new String[]{"09:30:00","14:00:00","14:09:59.999"}) {
+            at(MON,time);
+            launchSupplement(c);
+            check(!supplementWindow(now()) && c.launched==0,"no early supplement");
+        }
+        at(MON,"14:10:00");
+        launchSupplement(c);
+        check(supplementWindow(now()) && c.launched==1 && MON.equals(c.lastStart.supplementDate),
+            "explicit supplement at cutoff without auto opt-in");
+        check(!enabled(c) && c.jobs.jobs.isEmpty(),"manual action does not opt in or schedule retries");
+        at(MON,"14:22:00");
+        BriefTasks.busy=true;
+        launchSupplement(c);
+        check(c.launched==1,"one in-flight task");
+        BriefTasks.busy=false;
+        launchSupplement(c);
+        check(c.launched==2 && MON.equals(c.lastStart.supplementDate),"14:22 manual attempt");
+        at(MON,"23:59:59");
+        launchSupplement(c);
+        check(c.launched==3,"same-day after hours");
+        at(TUE,"00:00:00");
+        launchSupplement(c);
+        check(c.launched==3,"no previous-date supplement");
+        at("2027-01-01","14:22:00");
+        launchSupplement(c);
+        check(c.launched==3,"no holiday supplement");
+        c=enabledAt(MON,"14:22:00");
+        broadcast(c,FIRE);
+        launch(c,true);
+        check(c.launched==0,"no automatic late picks or late ordinary run");
+        c.restrict=true;
+        launchSupplement(c);
+        check(c.launched==0 && c.message.contains("补选"),"report restriction");
+        jobAt(c,SCAN,TUE,"14:01:20",45);
+    }
     public static void main(String[] args) {
-        calendar(); preparation(); cutoffAndReview(); permissions();
+        calendar(); preparation(); cutoffAndReview(); permissions(); supplements();
         Context c=enabledAt(MON,"09:00:00");
         at(MON,"13:30:00");
         broadcast(c,"android.intent.action.TIME_SET");

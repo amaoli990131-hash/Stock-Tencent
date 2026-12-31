@@ -7,6 +7,7 @@ public class Context {
     public final JobScheduler jobs = new JobScheduler();
     public final Map<String,Object> prefs = new HashMap<>();
     public int launched;
+    public Intent lastStart;
     public boolean restrict;
     public String message = "";
     public Context getApplicationContext() { return this; }
@@ -15,6 +16,7 @@ public class Context {
     }
     public void startForegroundService(Intent i) {
         if (restrict) throw new IllegalStateException();
+        lastStart=i;
         launched++;
     }
 }

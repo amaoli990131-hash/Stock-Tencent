@@ -79,11 +79,82 @@ public final class BriefEngineTest {
         items.getJSONObject(950).put("time","20261230140201");
         items.getJSONObject(949).put("time","20261230140201");
         reject(() -> BriefEngine.quotes(ids,scan,at),"94.9% suspended");
+        try {
+            BriefEngine.quotes(ids,scan,at);
+            throw new AssertionError("future ticks must still be rejected");
+        } catch (IOException skew) {
+            check(skew.getMessage().contains("自动校时"),"distinguish a phone clock behind the feed");
+        }
         items.getJSONObject(949).put("time","20261230140200");
         reject(() -> BriefEngine.quotes(ids,scan.put("received",999),at),"missing response");
         scan.put("received",1000);
         items.getJSONObject(999).put("id","sh600000");
         reject(() -> BriefEngine.quotes(ids,scan,at),"duplicate stock");
+    }
+    static void supplement() throws Exception {
+        BriefEngine.Phase late = BriefEngine.Phase.SUPPLEMENT;
+        LocalDateTime start = DAY.atTime(14,10), close = DAY.atTime(15,0), last = DAY.atTime(23,59,59);
+        reject(() -> BriefEngine.scanSupplement(null,null),"no fallback to a regular news snapshot");
+        reject(() -> late.requireWindow(DAY,start.minusSeconds(1)),"regular time cannot start a supplement");
+        reject(() -> late.requireWindow(DAY,start.plusDays(1)),"no next-day completion");
+        LocalDate holiday = LocalDate.of(2027,1,1);
+        reject(() -> late.requireWindow(holiday,holiday.atTime(16,0)),"no holiday supplement");
+        check(late.historyMillis(DAY,DAY.atTime(14,22))==160000L
+                && late.historyMillis(DAY,last)==1000L,"after-cutoff history has its own bounded budget");
+        check(BriefEngine.Phase.REGULAR.historyMillis(DAY,start)==0
+                && BriefEngine.Phase.PREPARE.historyMillis(DAY,start)==0,"original deadlines unaffected");
+        Set<String> ids = new LinkedHashSet<>(Arrays.asList("sh600000","sz000001","sz300001"));
+        JSONObject factors = new JSONObject();
+        Map<String,BriefHistory> history = new HashMap<>();
+        JSONArray rows = new JSONArray();
+        for(String id : ids) {
+            rows.put(quote(id).put("time","20261230140959"));
+            factors.put(id,growth());
+            history.put(id,history());
+        }
+        JSONObject market=market(rows);
+        BriefEngine.News normal = (id,n,d) -> news(true,false,0);
+        JSONObject live=BriefEngine.select(ids,market,factors,history,start,normal,late);
+        check("live".equals(live.getString("quoteBasis")) && live.getJSONArray("picks").length()==2
+                && live.getInt("eligible")==3,"14:10 supplement retains the two-stock cap");
+        check("14:09:59".equals(live.getJSONArray("picks").getJSONObject(0).getString("quoteTime")),
+                "live result preserves the source time");
+        BriefEngine.verifyFresh(market,live,start,start.plusSeconds(119));
+        reject(() -> BriefEngine.verifyFresh(market,live,start,start.plusSeconds(120)),"live tick expires after 120s");
+        reject(() -> BriefEngine.select(ids,market,factors,history,DAY.atTime(14,22),normal,late),"no replay of stale quotes");
+        for(int i=0;i<rows.length();i++) rows.getJSONObject(i).put("time","20261230142159");
+        JSONObject partial=BriefEngine.select(ids,market,factors,history,DAY.atTime(14,22),
+                (id,n,d)->news(!id.startsWith("sh"),id.startsWith("sz3"),0),late);
+        check(partial.getInt("unchecked")==1 && partial.getInt("vetoed")==1
+                && partial.getJSONArray("picks").length()==1,"supplement keeps veto and missing evidence checks");
+        JSONObject unchecked=BriefEngine.select(ids,market,factors,history,DAY.atTime(14,22),(id,n,d)->null,late);
+        check("insufficient".equals(unchecked.getString("status")) && unchecked.getJSONArray("picks").length()==0,
+                "all missing disclosures cannot produce a supplement");
+        for(int i=0;i<rows.length();i++) rows.getJSONObject(i).put("time","20261230145959");
+        JSONObject before=BriefEngine.select(ids,market,factors,history,close.minusSeconds(1),normal,late);
+        reject(() -> BriefEngine.verifyFresh(market,before,close.minusSeconds(1),close),"must refetch if validation crosses close");
+        reject(() -> BriefEngine.select(ids,market,factors,history,close,normal,late),"14:59:59 invalid at close");
+        for(int i=0;i<rows.length();i++) rows.getJSONObject(i).put("time","20261230150000");
+        JSONObject closing=BriefEngine.select(ids,market,factors,history,close,normal,late);
+        BriefEngine.verifyFresh(market,closing,close,last);
+        check("close".equals(closing.getString("quoteBasis")) && closing.getInt("valid")==ids.size(),
+                "closing tick valid through the same day");
+        reject(() -> BriefEngine.select(ids,market,factors,history,close,normal),"regular path still closed");
+        JSONObject first=rows.getJSONObject(0);
+        for(String bad:new String[]{"20261229150000","20261230145959","20261230150003","20261230159959"}){
+            first.put("time",bad);
+            reject(() -> BriefEngine.select(ids,market,factors,history,close.plusSeconds(2),normal,late),
+                    "invalid close timestamp "+bad);
+        }
+        first.put("time","20261230150003");
+        JSONObject finalReport=BriefEngine.select(ids,market,factors,history,last,normal,late);
+        JSONObject pick=finalReport.getJSONArray("picks").getJSONObject(0);
+        check("15:00:03".equals(pick.getString("quoteTime")) && DAY.toString().equals(pick.getString("quoteDate")),
+                "closing tick uses the same day's actual stamp");
+        for(BriefHistory h:history.values()) h.days[h.days.length-1]=TO+1;
+        JSONObject contaminated=BriefEngine.select(ids,market,factors,history,last,normal,late);
+        check(contaminated.getInt("missing")==ids.size() && "insufficient".equals(contaminated.getString("status")),
+                "after close still excludes today's bar from prior history");
     }
     static void screening() throws Exception {
         JSONArray rows = new JSONArray();
@@ -279,10 +350,24 @@ public final class BriefEngineTest {
                     (id,n,d) -> news(true,false,0));
             check(result.getInt("valid")==all.size() && result.getJSONArray("picks").length()<=2,"full scan");
             System.out.println("Synthetic quotes checked " + result.getInt("valid"));
+            for(int i=0;i<rows.length();i++) rows.getJSONObject(i).put("time","20261230150002");
+            JSONObject closeMarket=market(rows);
+            JSONObject late=BriefEngine.select(all,closeMarket,data,loaded,DAY.atTime(16,0),
+                    (id,n,d) -> news(true,false,0),BriefEngine.Phase.SUPPLEMENT);
+            BriefEngine.verifyFresh(closeMarket,late,DAY.atTime(16,0),DAY.atTime(16,0,5));
+            check(late.getInt("valid")==all.size() && "close".equals(late.getString("quoteBasis"))
+                    && late.getInt("eligible")==result.getInt("eligible"),"full supplement uses identical thresholds");
+            JSONArray picks=late.getJSONArray("picks"), original=result.getJSONArray("picks");
+            check(picks.length()==original.length(),"same number of picks");
+            for (int i=0;i<picks.length();i++)
+                check(picks.getJSONObject(i).getString("id").equals(original.getJSONObject(i).getString("id"))
+                        && "15:00:02".equals(picks.getJSONObject(i).getString("quoteTime")),"same ranking, actual quote");
+            System.out.println("Synthetic closing quotes checked " + late.getInt("valid"));
         }
     }
     public static void main(String[] args) throws Exception {
         ticks();
+        supplement();
         screening();
         bars();
         if (args.length>0) assets(args[0]);

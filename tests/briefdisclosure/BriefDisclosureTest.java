@@ -74,6 +74,12 @@ public final class BriefDisclosureTest {
         check(list.length()==2 && list.getJSONObject(0).getString("id").equals("sh600001") &&
                 list.getJSONObject(1).getString("id").equals("sz301698"),"multi-listing, no index or duplicate");
         check(snapshot.getJSONArray("unknown").length()==0,"index is not Shenzhen A-share");
+        JSONArray wa=new JSONArray().put(code("A22350","1","A,WA"));
+        check(collect(row(12).put("codes",wa)).getJSONArray("events").length()==0,"ignore WA-only announcements");
+        wa.put(code("600001","1","A,SHA"));
+        check(collect(row(13).put("codes",wa)).getJSONArray("events").getJSONObject(0).getString("id").equals("sh600001"),
+                "retain actual listed owners alongside WA");
+        invalid(i -> one(row(14).put("codes",new JSONArray().put(code("A22350","1","A,SHA")))),"malformed listed owner");
         invalid(i -> one(row(1).put("notice_date","2026-12-29")),"previous nominal date");
         invalid(i -> one(row(2).put("notice_date","2027-01-01")),"future nominal date");
         invalid(i -> one(row(3).put("art_code","../external")),"invalid article");
@@ -94,6 +100,27 @@ public final class BriefDisclosureTest {
         List<Integer> requests = new ArrayList<>();
         JSONObject result = BriefDisclosure.collect(DAY,i -> { requests.add(i); return i==1 ? head : tail; },CLOCK);
         check(requests.equals(Arrays.asList(1,2,1)) && result.getJSONArray("events").length()==101,"head recheck");
+        int[] seen={0};
+        JSONObject r=first.getJSONObject(0);
+        result=BriefDisclosure.collect(DAY,i -> {
+            if(i==2)return tail;
+            r.put("display_time","2026-12-29 21:10:"+(seen[0]++==0?"03:947":"04:049"));
+            return head;
+        },CLOCK);
+        check(result.getJSONArray("events").length()==101,"subsecond rounding in repeated header");
+        seen[0]=0;
+        invalid(i -> {
+            if(i==2)return tail;
+            r.put("display_time","2026-12-29 21:10:"+(seen[0]++==0?"03:947":"04:947"));
+            return head;
+        },"real timestamp change");
+        seen[0]=0;
+        invalid(i -> {
+            if(i==2)return tail;
+            r.put("display_time","2026-12-29 14:00:00:"+(seen[0]++==0?"000":"001"));
+            return head;
+        },"subsecond change must not cross publication cutoff");
+        r.put("display_time","2026-12-29 21:10:03:258");
         invalid(i -> i==1 ? head : null,"missing page");
         invalid(i -> i==1 ? head : page(3,101,new JSONArray().put(row(100))),"wrong page number");
         invalid(i -> i==1 ? head : page(2,101,new JSONArray()),"truncated last page");

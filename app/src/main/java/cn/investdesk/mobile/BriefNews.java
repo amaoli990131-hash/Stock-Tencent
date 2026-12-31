@@ -23,13 +23,17 @@ public final class BriefNews {
     private static final Pattern UNSURE = Pattern.compile("传闻|澄清|取消|撤销|修正|更正|未获|未能|不再|拟|计划|意向|框架|补充|未中标|未签|回购注销|限制性股票");
     private static final Pattern GOOD = Pattern.compile("业绩预增|签订.{0,8}重大合同|中标.{0,8}重大项目|重大项目中标|增持股份实施完成|股份回购实施完成");
     private static volatile Batch active;
-    private static final class Batch {
+    static final class Batch {
         final LocalDate day;
+        final LocalDateTime through;
         final Map<String,List<JSONObject>> events = new HashMap<>();
         final Set<String> unknown = new HashSet<>();
         final List<JSONObject> releases = new ArrayList<>();
         String status;
-        Batch(LocalDate d) { day=d; }
+        private Batch(LocalDate d,LocalDateTime through) { day=d; this.through=through; }
+        JSONObject check(String id,String name,LocalDate day,String industry) throws JSONException {
+            return BriefNews.check(this,id,name,day,industry);
+        }
         void add(String id, JSONObject row) {
             events.computeIfAbsent(id,k -> new ArrayList<>()).add(row);
         }
@@ -114,15 +118,34 @@ public final class BriefNews {
     public static void prepare(Context c) throws Exception {
         LocalDateTime start=BriefCalendar.now();
         preflight(start);
-        JSONObject index=BriefDisclosure.fetch(start.toLocalDate());
+        JSONObject index=fetch(start.toLocalDate());
+        compile(index,null,BriefCalendar.now());
+        save(c,false,index);
+    }
+    private static JSONObject fetch(LocalDate day) throws Exception {
+        JSONObject index=BriefDisclosure.fetch(day);
         JSONArray news=new JSONArray();
-        try { news=BriefBulletin.fetch(start.toLocalDate()); }
+        try { news=BriefBulletin.fetch(day); }
         catch (InterruptedException e) { throw e; }
         catch (Exception unavailable) { /* Optional. An industry story never replaces an announcement. */ }
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-        index.put("bulletins",news);
-        compile(index,null,BriefCalendar.now());
-        save(c,false,index);
+        return index.put("bulletins",news);
+    }
+
+    // A manual supplement gets its own snapshot. Never place post-14:00 news
+    // in the on-time cache or expose it to a concurrent regular scan.
+    static Batch supplement(Context c,LocalDateTime began) throws Exception {
+        if (!BriefCalendar.supplementWindow(began)) throw new IOException("当前不在补选时段");
+        LocalDate day=began.toLocalDate();
+        JSONObject index=fetch(day);
+        JSONObject personal=read(c,true,day);
+        return supplement(index,personal,began,BriefCalendar.now());
+    }
+    static Batch supplement(JSONObject index,JSONObject personal,LocalDateTime began,LocalDateTime checked) throws Exception {
+        require(BriefCalendar.supplementWindow(began) && index!=null && !checked.isBefore(began)
+                && checked.toLocalDate().equals(began.toLocalDate()));
+        require(!time(index,"through").isBefore(began.withNano(0)));
+        return compile(index,personal,checked,true);
     }
 
     /** Only published time comes from the file. Existing confirmations are
@@ -193,12 +216,16 @@ public final class BriefNews {
     }
 
     private static Batch compile(JSONObject auto,JSONObject personal,LocalDateTime now) throws Exception {
+        return compile(auto,personal,now,false);
+    }
+    private static Batch compile(JSONObject auto,JSONObject personal,LocalDateTime now,boolean supplement) throws Exception {
         LocalDate day=now.toLocalDate();
-        LocalDateTime until=now.isBefore(day.atTime(14,0)) ? now : day.atTime(14,0);
-        Batch b=new Batch(day);
+        LocalDateTime regularCutoff=now.isBefore(day.atTime(BriefCalendar.START)) ? now : day.atTime(BriefCalendar.START);
+        LocalDateTime until=supplement?now:regularCutoff;
+        LocalDateTime through=auto==null?null:time(auto,"through");
+        Batch b=new Batch(day,through);
         String status="今日尚无已核对的公告索引。";
         if (auto!=null) {
-            LocalDateTime through=time(auto,"through");
             require(day.toString().equals(auto.getString("date")) && through.toLocalDate().equals(day)
                     && !through.isAfter(until));
             JSONArray unknown=auto.getJSONArray("unknown"), events=auto.getJSONArray("events"), news=auto.getJSONArray("bulletins");
@@ -231,7 +258,7 @@ public final class BriefNews {
             for (int i=0;i<events.length();i++) {
                 JSONObject row=events.getJSONObject(i);
                 require(PERSONAL.equals(row.getString("provider")));
-                validate(row,day,until,false);
+                validate(row,day,regularCutoff,false);
                 b.add(id(row),row);
             }
             status+="本人核查资料更新于 "+time(events.getJSONObject(events.length()-1),"received").format(BriefCalendar.HMS)+"。";
@@ -265,7 +292,9 @@ public final class BriefNews {
         return check(id,name,day,"");
     }
     public static JSONObject check(String id,String name,LocalDate day,String industry) throws JSONException {
-        Batch b=active;
+        return check(active,id,name,day,industry);
+    }
+    private static JSONObject check(Batch b,String id,String name,LocalDate day,String industry) throws JSONException {
         JSONObject unavailable=new JSONObject().put("verified",false).put("reason","公开索引未能逐股核实");
         if (b==null || !b.day.equals(day) || !b.events.containsKey(id) || b.unknown.contains(id)) return unavailable;
         List<JSONObject> items=new ArrayList<>(b.events.get(id));

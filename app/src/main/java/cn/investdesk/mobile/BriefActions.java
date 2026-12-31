@@ -124,6 +124,7 @@ final class BriefActions {
             case "prepare":
                 BriefTasks.prepare(app,()->false,()->ui(this::changed));changed();break;
             case "run":BriefAlarm.launch(app,true);break;
+            case "supplement":BriefAlarm.launchSupplement(app);break;
             case "news":
                 new AlertDialog.Builder(activity).setTitle("导入本人核对的公告资料")
                         .setMessage("仅接受当日 14:00 前亲自核实的 JSON 文件。每只股票需填写代码、核查确认和公告清单。空清单代表你确认该股没有相关公告。\n\n格式示例（请用实际核查结果替换）\n"

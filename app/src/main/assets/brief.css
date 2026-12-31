@@ -43,6 +43,9 @@ main.briefPage{padding-bottom:env(safe-area-inset-bottom);overflow-wrap:anywhere
 .jb-meta{padding:0 3px}
 .jb-meta>b{white-space:nowrap}
 .jb-meta>span{font-size:12px}
+.jb-edition{display:inline-block;margin-left:6px;padding:1px 6px;border-radius:6px;background:#eeeaff;color:#50399f;font-size:11px;font-weight:600;line-height:1.6;font-style:normal;vertical-align:1px}
+.jb-meta+.jb-caption{margin:3px 3px 10px;color:#68657d}
+.jb-meta+.jb-caption+.jb-name{padding-top:0}
 .jb-name{padding:5px 4px 14px}
 .jb-name>button{text-align:left;min-height:48px}
 .jb-name>div:last-child{flex:none}
@@ -80,6 +83,11 @@ main.briefPage{padding-bottom:env(safe-area-inset-bottom);overflow-wrap:anywhere
 .jb-empty h2{font-size:19px}
 .jb-empty p:not(.jb-caption){max-width:26em;margin:6px auto 15px;font-size:13px;color:var(--text)}
 .jb-empty .primary,.jb-empty .secondary{width:fit-content;margin:auto;padding-inline:25px}
+.jb-supplement{padding-block:20px 10px}
+.jb-supplement .primary{gap:8px;width:100%;max-width:300px;min-height:46px;background:linear-gradient(128deg,#4f3daa,#7057d6);box-shadow:0 4px 10px #5a46ba20}
+.jb-supplement>.jb-link:last-child{width:100%;border:0;margin:4px 0 -4px}
+.jb-supplement p:not(.jb-caption){max-width:22em;text-wrap:balance}
+@media(prefers-reduced-motion:reduce){.jb-orb.spin svg{animation:none}}
 .jb-setting{justify-content:space-between;gap:8px;padding:10px 0;text-align:left}
 .jb-setting:not(:first-child){border-top:1px solid var(--line);min-height:50px}
 .jb-caption+.jb-setting{margin-top:10px}

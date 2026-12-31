@@ -10,6 +10,16 @@ function makeBrief({esc,icon,fmt,pct,cls,cnDate,fetchJSON,sheet,toast,render,vis
     x.status==='empty'&&x.date!==today()?'本期无股票达标':status[x.status]||'未能核实';
   const today=()=>data?.today||cnDate();
   const getIssue=date=>data?.issues.find(item=>item.date===date);
+  // Refresh the native eligibility flag when crossing a Beijing clock boundary.
+  const phase=ms=>{
+    const at=new Date(ms+28800000).toISOString().slice(11,16);
+    return at<'14:00'?'before':at<'14:10'?'regular':at<'15:00'?'live':'close';
+  };
+  const canSupplement=x=>today()===cnDate()&&(!x||x.date===today()&&['missed','timeout','insufficient'].includes(x.status))
+    &&(data?.canSupplement||data?.supplementing)&&['live','close'].includes(phase(Date.now()));
+  // Keep old records intact while removing obsolete instructions from 1.4.1.
+  const noticeText=s=>String(s||'').replace(/，(?:不使用事后行情补选|(?:今日|本期)不再补选|未补选股票)。?$/,'。');
+  const badge='<em class="jb-edition">补选</em>';
   const buttons={today:'今日内参',archive:'往期复盘',settings:'设置'};
   const button=(key,label,style='jb-link')=>`<button type="button" data-do="brief:${key}" class="${style}">${label}</button>`;
   const link=(path,label,style='jb-link')=>`<a class="${style}" href="/brief/action/${path}">${label}</a>`;
@@ -22,7 +32,9 @@ function makeBrief({esc,icon,fmt,pct,cls,cnDate,fetchJSON,sheet,toast,render,vis
   let data=null,failed=false,ticket=0,lastLoad=0,page='today',date='',filter='',limit=20,pick=0,expanded=false,archiveY=0;
   function entry(){
     const x=getIssue(today());
-    const label=failed?'读取异常 · 点此重试':!data?'正在读取今日记录':x?issueLabel(x)+' · '+(x.completed||x.date):
+    const label=failed?'读取异常 · 点此重试':!data?'正在读取今日记录':data.supplementing?'正在补选':
+      canSupplement(x)&&!data.running?(data.supplementError?'补选未完成 · 点此重试':'今日可补选 · '+(data.afterClose?'收盘行情':'当前行情')):
+      x?(x.supplement?'补选 · ':'')+issueLabel(x)+' · '+(x.completed||x.date):
       data.running?'正在运行':data.enabled?data.next||'等待交易日 14:00':'每个交易日 14:00 · 去设置';
     return `<button type="button" data-do="briefOpen" class="jb-entry">
       ${icon('diary',24)}<span><b>金股内参</b><small>${esc(label)}</small></span>
@@ -51,7 +63,8 @@ function makeBrief({esc,icon,fmt,pct,cls,cnDate,fetchJSON,sheet,toast,render,vis
   }
   function tick(){
     const now=Date.now();
-    if(now-lastLoad>=(data?.running?10000:60000)||now<lastLoad||today()!==cnDate()&&now-lastLoad>10000)load();
+    if(now-lastLoad>=(data?.running?10000:60000)||now<lastLoad||phase(now)!==phase(lastLoad)||
+      today()!==cnDate()&&now-lastLoad>=5000)load();
   }
   function navigate(to,scroll=0){
     page=to;pick=0;expanded=false;render();window.scrollTo(0,scroll);
@@ -75,6 +88,9 @@ function makeBrief({esc,icon,fmt,pct,cls,cnDate,fetchJSON,sheet,toast,render,vis
     sheet('briefRules','金股内参 · 试运行规则',`
       <h3>独立筛选沪深 A 股</h3>
       <p>不受首页策略或排名影响。开启后，交易日按北京时间 13:40 准备数据，14:00 开始筛选，14:10 停止重试，15:12 更新复盘。手机省电、权限和网络状况可能导致延迟或错过。每天最多 2 只，允许空缺。</p>
+      <h3>错过后如何补选</h3>
+      <p>交易日 14:10 起，如当日未出刊、筛选超时或数据不足，可在“今日内参”手动补选，当天有效。无需开启自动出刊。已有入选名单或确认无股票达标时，不能再次筛选。</p>
+      <p>收盘前使用当前行情，收盘后使用当日收盘行情。补选按实际时间留档，保留原有运行记录。补选入选股同样参与七日复盘。</p>
       <h3>先核对风险和基本面</h3>
       <p>排除 ST、退市、停牌和上市初期股票。要求成交额至少 1 亿元，当日涨跌幅绝对值低于 7%，市盈率大于 0 且不超过 60 倍。营收、净利润同比分别至少增长 10%、15%，净资产收益率和近四季经营现金流均为正。</p>
       <h3>再检查价格走势</h3>
@@ -83,7 +99,7 @@ function makeBrief({esc,icon,fmt,pct,cls,cnDate,fetchJSON,sheet,toast,render,vis
       <p>基础分上限 90 分。营收、净利润增长各占 15 分，净资产收益率、成交额、估值、20 日趋势、60 日趋势和回撤各占 10 分。</p>
       <p>本版消息合计最多加 4 分或减 6 分。总分达到 70 分才有资格入选。按总分、成交额从高到低排序，同分同额时按代码升序。排名使用原始分数，页面保留两位小数。</p>
       <h3>消息如何影响结果</h3>
-      <p>仅使用截至 14:00 已收到并核实的消息。公开公告索引只核对标题和时间，未逐篇查阅正文。若命中重大风险，直接剔除。关键公告无法核实的股票不入选。</p>
+      <p>常规出刊仅使用截至 14:00 已收到并核实的消息。补选会重新核查消息，核对时间可在核查记录中查看。公开公告索引只核对标题和时间，未逐篇查阅正文。若命中重大风险，直接剔除。关键公告无法核实的股票不入选。</p>
       <p>公告标题命中风险信号减 5 分，否则公开公告中符合条件的积极信号加 3 分。本人导入的资料可用于核查和风险判断，不给积极信号加分。</p>
       <p>与公司或行业明确相关的国家统计局快讯中，下降信号减 1 分，符合条件的增长信号加 1 分。两类消息各自只调整一次，负面信号优先。快讯无法代替逐股公告核查。</p>
       <p>没有入选股票且仍有关键资料未核实时显示“数据不足”。本地智能点评从已保存的指标和消息中提取要点，不能改变名单。</p>
@@ -111,6 +127,16 @@ function makeBrief({esc,icon,fmt,pct,cls,cnDate,fetchJSON,sheet,toast,render,vis
       `<div class="jb-stats">${percent('期间最高',r.high)}${stat('最多下跌',Number.isFinite(r.low)?fmt(Math.max(0,-r.low),2)+'%':'—',cls(r.low<0?r.low:0))}${percent('第 7 日收盘',r.status==='done'?r.close:null)}</div>`+
       caption(r.status==='pending'?'数据尚未核实，暂不计入统计。':'相对入选价计算，从下一个交易日开始跟踪。'));
   }
+  function originalRecord(x){
+    const original=x.original;
+    if(!x.supplement||!original)return '';
+    return '<div class="jb-proof">'+heading('原运行记录','timer')+
+      line('常规结果',esc(issueLabel(original)))+
+      line('实际开始',esc(original.started||'无启动记录'))+
+      (original.attempts?line('尝试次数',count(original.attempts)+' 次'):'')+
+      (original.completed?line('结束时间',esc(original.completed)):'')+
+      (original.reason?caption(esc(noticeText(original.reason))):'')+'</div>';
+  }
   function audit(x,p,index){
     if(['missed','timeout'].includes(x.status)){
       return panel(heading('运行记录','timer')+line('计划开始','14:00:00')+
@@ -134,22 +160,42 @@ function makeBrief({esc,icon,fmt,pct,cls,cnDate,fetchJSON,sheet,toast,render,vis
     return panel(`<button type="button" class="jb-line jb-audit" data-do="brief:audit" aria-expanded="${expanded}">
       <b>核查记录</b><small>${summary} ${icon('next',16)}</small></button>`+
       (expanded?`<div class="jb-proof">${line('规则版本',esc(x.rule||'—'))}${line('有效报价 / 全市场',count(x.valid)+' / '+count(x.total))}
-        ${x.started?line('开始筛选',esc(x.started)+' · '+count(x.attempts)+' 次尝试'):''}
+        ${x.started?line(x.supplement?'开始补选':'开始筛选',esc(x.started)+(x.attempts?' · '+count(x.attempts)+' 次尝试':'')):''}
+        ${x.supplement&&x.completed?line('补选完成',esc(x.completed)):''}
+        ${x.newsThrough?line('公告核对截至',esc(x.newsThrough)):''}
         ${x.quoteRequested?line('行情请求 / 收齐响应',esc(x.quoteRequested)+' / '+esc(x.quoteReceived||'—')):''}
         ${x.reportPeriod?line('财报期末',esc(x.reportPeriod)):''}
         ${line('全部达标',count(x.eligible)+' 只')}${line('核查剔除合计',count(x.excluded)+' 只')}${line('公告未核实',count(x.unchecked)+' 只')}
         ${line('必要指标不足',count(x.missing)+' 只')}${line('风险否决',count(x.vetoed)+' 只')}
         ${p?line('基础分',fmt(p.baseScore))+line('消息调整',(p.delta>0?'+':'')+fmt(p.delta))+line('筛选分数',fmt(p.score))+caption(esc(p.reason||'')):''}
-        ${p&&x.reason?caption(esc(x.reason)):''}</div>${details}`:''),'jb-check');
+        ${p&&x.reason?caption(esc(x.reason)):''}</div>${originalRecord(x)}${details}`:''),'jb-check');
+  }
+  function supplement(x){
+    const busy=data.supplementing, error=!busy&&data.supplementError;
+    const title=busy?'正在补选':error?'补选未完成':x?issueLabel(x):'今天还没有出刊';
+    const basis=data.afterClose?'当日收盘行情':'当前行情';
+    const progress=busy?data.message||'正在核对沪深 A 股行情与公告，完成后自动更新。':error;
+    const info=progress?esc(noticeText(progress)):
+      '使用'+basis+'补选，仅限今天。<br>最多入选 2 只，按实际时间留档。';
+    const action=busy||data.running?caption(busy?'请保持联网':'当前任务结束后即可补选'):
+      link('supplement',icon('refresh',17)+(error?'重试补选':'立即补选'),'primary');
+    return panel(`<div class="jb-orb${busy?' spin':''}">${icon(busy?'refresh':error?'risk':'timer',26)}</div>
+      <div role="status"><h2>${esc(title)}</h2><p>${info}</p></div>
+      ${action}${button('rules','查看筛选规则')}`,'jb-empty jb-supplement');
   }
   function issue(x){
     const list=picks(x),i=pick<list.length?pick:0,p=list[i];
     const dateText=esc(x.date);
-    const label=x.status==='published'?(x.delayed?'延迟出刊':'出刊'):
+    const label=x.supplement?'完成':x.status==='published'?(x.delayed?'延迟出刊':'出刊'):
       x.status==='missed'||x.status==='timeout'?'截止':'完成';
     const time=x.completed?esc(x.completed)+' '+label+' · ':'';
-    const header=`<div class="jb-line jb-meta"><b>${dateText}</b><span>${time}${esc(issueLabel(x))}</span></div>`;
-    if(!p)return header+empty(esc(issueLabel(x)),esc(x.reason||'没有可展示的入选记录。'),button('rules','查看筛选规则'),x.status==='empty'?'check':'info')+audit(x,null,0);
+    const header=`<div class="jb-line jb-meta"><b>${dateText}${x.supplement?badge:''}</b><span>${time}${esc(issueLabel(x))}</span></div>`+
+      (x.supplement?caption((x.quoteBasis==='close'?'当日收盘行情':'盘中行情')+' · 按实际补选时间记录'):'');
+    if(!p){
+      const body=canSupplement(x)?supplement(x):empty(esc(issueLabel(x)),esc(noticeText(x.reason)||'没有可展示的入选记录。'),
+        button('rules','查看筛选规则'),x.status==='empty'?'check':'info');
+      return header+body+audit(x,null,0);
+    }
     const selector=list.length>1?`<div class="tabs jb-picks" role="group" aria-label="本期入选股票">${list.map((v,j)=>
       `<button type="button" aria-pressed="${i===j}" class="${j===i?'active':''}" data-do="brief:pick:${j}">${esc(v.name||v.id)}</button>`).join('')}</div>`:'';
     const canOpen=x.mode==='trial'&&Engine.isStock(p.id);
@@ -164,20 +210,24 @@ function makeBrief({esc,icon,fmt,pct,cls,cnDate,fetchJSON,sheet,toast,render,vis
   }
 
   function schedule(){
-    const pending=data.running?'任务进行中':data.enabled?'自动出刊已开启':'自动出刊未开启';
+    const pending=data.supplementing?'补选进行中':data.running?'任务进行中':data.enabled?'自动出刊已开启':'自动出刊未开启';
+    const regular=!data.running&&!getIssue(today())&&['before','regular'].includes(phase(Date.now()));
     return panel(heading(pending,'timer',button('settings','管理'+icon('next',14)))+
       caption(esc(data.next||'每个交易日 14:00 开始，失败时重试至 14:10。'))+
       (data.enabled&&!data.exact?hint('未获得精确定时权限，系统将尽力执行，任务可能延后。','risk'):'')+
-      (data.message?caption(esc(data.message)):'')+
+      (data.message&&!data.supplementing?caption(esc(noticeText(data.message))):'')+
       `<div class="jb-row">${data.running?button('refresh','刷新状态','secondary'):link('prepare','准备数据与更新复盘','secondary')}
-      ${data.running?'':link('run','尝试出刊','jb-link')}</div>`+caption('仅在交易日 14:00 至 14:10 内尝试出刊。'),'jb-schedule');
+      ${regular?link('run','尝试出刊','jb-link'):''}</div>`+
+      (regular?caption('仅在交易日 14:00 至 14:10 内尝试出刊。'):'')+
+      (!data.enabled&&!data.running&&canSupplement(getIssue(today()))?link('enable','开启每日内参'):''),
+      'jb-schedule');
   }
   function current(){
     const x=getIssue(today());
     const intro=data.running?'正在处理内参任务':data.enabled?'等待下期内参':'开启自动出刊';
     const notice=data.running?'处理完成后自动更新。':data.enabled?'如遇休市，当天不出刊。':'交易日 14:00 从沪深 A 股中独立筛选 0～2 只，最多重试至 14:10。';
     const title=data.running||data.enabled?button('refresh','刷新状态','secondary'):link('enable','开启每日内参','primary');
-    const body=x?issue(x):empty(intro,notice,title,'diary');
+    const body=x?issue(x):canSupplement(null)?supplement(null):empty(intro,notice,title,'diary');
     const news=!x||x.status==='insufficient'?newsCard():'';
     return body+news+schedule()+
       (data.demo?button('demo','查看虚构示例'+icon('next',15),'jb-demo'):'')+
@@ -185,6 +235,8 @@ function makeBrief({esc,icon,fmt,pct,cls,cnDate,fetchJSON,sheet,toast,render,vis
         !data.backup?.configured?button('settings','设置本地自动备份'+icon('next',15),'jb-demo'):'');
   }
   function newsCard(){
+    if(page==='today'&&canSupplement(getIssue(today())))return panel(heading('新闻与公告','list')+
+      caption('补选时自动核对最新公告的标题和时间。无法核实关键公告的股票将被剔除。'));
     return panel(heading('新闻与公告','list')+caption(esc(data.news||'请先导入已核实的资料。'))+
       caption('交易日 14:00 前可补充本人核查记录。关键公告无法核实的股票将被剔除。所有候选都无法核实时，暂停推荐。')+
       link('news',icon('plus',17)+' 导入核查资料','jb-link'));
@@ -198,7 +250,7 @@ function makeBrief({esc,icon,fmt,pct,cls,cnDate,fetchJSON,sheet,toast,render,vis
       caption('开启后，交易日 13:40 准备数据，15:12 更新七日复盘。')+
       scheduleLink('exact','精确定时权限',data.exact)+scheduleLink('notify','通知权限',data.notify)+
       caption('锁屏、省电或网络限制可能影响准时运行。通知关闭时仍可在应用内查看记录。')+
-      (data.message?hint(esc(data.message),'timer'):'')+
+      (data.message?hint(esc(noticeText(data.message)),'timer'):'')+
       link('prepare','准备数据与更新复盘','jb-link'))+newsCard()+
       panel(heading('本地自动备份','diary','<small>'+(backup.configured?backup.pending||backup.error?'待备份':'已设置':'未设置')+'</small>')+
       caption('保留全部往期内参，出刊或复盘数据更新后自动备份。备份不含持仓和笔记。')+
@@ -217,6 +269,7 @@ function makeBrief({esc,icon,fmt,pct,cls,cnDate,fetchJSON,sheet,toast,render,vis
       caption('仅统计满 7 个交易日且数据齐全的入选记录。跟踪中 '+count(s.tracking)+' 只，待核实 '+count(s.pending)+' 只。')+
       line('第 7 日收盘上涨',count(s.up)+' / '+count(s.done)+' 只')+line('期间曾上涨',count(s.hit)+' / '+count(s.done)+' 只')+
       line('无达标股 / 有效筛选日',count(s.emptyDays)+' / '+count(s.validDays)+' 天')+
+      line('其中手动补选',count(s.supplements??data.issues.filter(x=>x.supplement).length)+' 期')+
       line('失败日（含错过和数据不足）',count(s.failedDays??data.issues.filter(x=>!['published','empty'].includes(x.status)).length)+' 天'));
   }
   function archive(){
@@ -227,8 +280,9 @@ function makeBrief({esc,icon,fmt,pct,cls,cnDate,fetchJSON,sheet,toast,render,vis
       const names=picks(x).map((p,i)=>`<span class="jb-line"><b>${esc(p.name||p.id)}</b><span>${stage(p.review)}
         ${p.review?.status==='done'?`<strong class="${cls(p.review.close)}">${pct(p.review.close)}</strong>`:''}</span></span>`).join('');
       const label=x.status==='empty'?'无股票达标':issueLabel(x);
-      return button('issue:'+x.date,`<span class="jb-line"><b>${x.date}</b><span>${esc(label)} ${icon('next',15)}</span></span>
-        ${names||`<small>${esc(x.reason||'未推荐')}</small>`}`,'card jb-card jb-item');
+      return button('issue:'+x.date,`<span class="jb-line"><b>${x.date}${x.supplement?badge:''}</b><span>${esc(label)} ${icon('next',15)}</span></span>
+        ${x.supplement?'<small>'+esc(x.completed)+' 补选完成</small>':''}
+        ${names||`<small>${esc(noticeText(x.reason)||'未推荐')}</small>`}`,'card jb-card jb-item');
     }).join('');
     return summary()+search+(list||empty('暂无往期记录',filter?'该日期没有留档。':'出刊、无股票达标和未完成的记录都会在这里保留。','', 'diary'))+
       (items.length>limit?button('more','查看更多 · 剩余 '+(items.length-limit)+' 期','jb-demo'):'');

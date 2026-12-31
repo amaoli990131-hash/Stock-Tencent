@@ -22,7 +22,7 @@ public final class BriefEngine {
             .withResolverStyle(ResolverStyle.STRICT);
     private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT);
     private static final Pattern RISK = Pattern.compile("ST|退|停牌|^[NC]", Pattern.CASE_INSENSITIVE);
-    private static final LocalTime START = LocalTime.of(14, 0), END = LocalTime.of(14, 10);
+    private static final LocalTime CLOSE = LocalTime.of(15, 0);
     private static final int MIN_SCORE = 70, MAX_NEWS = 4, MIN_NEWS = -6;
     private static final String RULE = "v1.0 试验版";
 
@@ -30,11 +30,33 @@ public final class BriefEngine {
         JSONObject check(String id, String name, LocalDate day) throws Exception;
     }
 
+    // Missing the 13:40 warm-up should not leave a negative history budget
+    // when the user requests a new snapshot after the scheduled cut-off.
+    enum Phase {
+        PREPARE, REGULAR, SUPPLEMENT;
+
+        long historyMillis(LocalDate day, LocalDateTime now) {
+            LocalDateTime until = this == PREPARE ? day.atTime(BriefCalendar.START)
+                    : this == REGULAR ? day.atTime(BriefCalendar.END.minusSeconds(45))
+                    : day.plusDays(1).atStartOfDay();
+            return Math.max(0, Math.min(Duration.between(now, until).toMillis(),
+                    this == PREPARE ? 300000L : 160000L));
+        }
+
+        void requireWindow(LocalDate day, LocalDateTime now) throws IOException {
+            boolean valid = this == SUPPLEMENT
+                    ? BriefCalendar.supplementWindow(now)
+                    : this == REGULAR && BriefCalendar.window(now);
+            if (!valid || !now.toLocalDate().equals(day))
+                throw new IOException(this == SUPPLEMENT ? "请在交易日 14:10 后当日补选" : "当前不在内参出刊时段");
+        }
+    }
+
     private static final class Inputs {
         final SortedSet<String> ids = new TreeSet<>();
         final Map<String, BriefHistory> history;
         final JSONObject factors;
-        Inputs(Context context, LocalDate day, boolean warming) throws Exception {
+        Inputs(Context context, LocalDate day, Phase phase) throws Exception {
             JSONObject stocks = snapshot(context, day, false).getJSONObject("stocks");
             for (Iterator<String> keys = stocks.keys(); keys.hasNext();) ids.add(keys.next());
             JSONObject reports = snapshot(context, day, true);
@@ -44,10 +66,9 @@ public final class BriefEngine {
                 if (growth(factors.optJSONObject(id))) wanted.add(id);
             }
             if (wanted.isEmpty()) throw new IOException("未取得可核实的财务数据");
-            LocalDateTime now = BriefCalendar.now();
-            long budget = Duration.between(now, day.atTime(warming ? START : END.minusSeconds(45))).toMillis();
+            long budget = phase.historyMillis(day, BriefCalendar.now());
             history = BriefHistory.load(context, wanted, BriefCalendar.previous(day),
-                    System.currentTimeMillis() + Math.min(budget, warming ? 300000L : 160000L), 100);
+                    System.currentTimeMillis() + budget, 100);
             if (history.isEmpty()) throw new IOException("日线尚未补齐");
         }
     }
@@ -106,27 +127,41 @@ public final class BriefEngine {
 
     public static void prepare(Context context) throws Exception {
         LocalDate day = BriefCalendar.today();
-        if (BriefCalendar.trading(day)) new Inputs(context, day, true);
-    }
-
-    private static void requireWindow(LocalDate day, LocalDateTime now) throws IOException {
-        if (!BriefCalendar.trading(day) || !now.toLocalDate().equals(day) || now.toLocalTime().isBefore(START)
-                || !now.toLocalTime().isBefore(END)) throw new IOException("当前不在内参出刊时段");
+        if (BriefCalendar.trading(day)) new Inputs(context, day, Phase.PREPARE);
     }
 
     public static JSONObject scan(Context context) throws Exception {
-        LocalDate day = BriefCalendar.today();
-        requireWindow(day, BriefCalendar.now());
-        Inputs input = new Inputs(context, day, false);
-        requireWindow(day, BriefCalendar.now());
+        return scan(context, Phase.REGULAR, null);
+    }
+
+    public static JSONObject scanSupplement(Context context, BriefNews.Batch news) throws Exception {
+        return scan(context, Phase.SUPPLEMENT, news);
+    }
+
+    private static JSONObject scan(Context context, Phase phase, BriefNews.Batch news) throws Exception {
+        LocalDateTime began = BriefCalendar.now();
+        LocalDate day = began.toLocalDate();
+        phase.requireWindow(day, began);
+        if (phase == Phase.SUPPLEMENT && (news == null || !day.equals(news.day) || news.through == null
+                || !day.equals(news.through.toLocalDate()) || news.through.isAfter(began)
+                || !BriefCalendar.supplementWindow(news.through)))
+            throw new IOException("补选公告资料尚未核实");
+        Inputs input = new Inputs(context, day, phase);
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-        LocalDateTime requested=BriefCalendar.now();
+        LocalDateTime requested = BriefCalendar.now();
+        phase.requireWindow(day, requested);
         JSONObject market = new JSONObject(Market.scan(String.join(",", input.ids)));
         LocalDateTime observed = BriefCalendar.now();
-        JSONObject report = select(input.ids, market, input.factors, input.history, observed,
-                (id,name,d) -> BriefNews.check(id,name,d,input.factors.getJSONObject(id).optString("industry","")));
+        phase.requireWindow(day, observed);
+        if (requested.isBefore(began) || observed.isBefore(requested))
+            throw new IOException("手机时间发生变化，请重新核实行情");
+        JSONObject report = select(input.ids, market, input.factors, input.history, observed, (id,name,d) -> {
+            String industry = input.factors.getJSONObject(id).optString("industry","");
+            return phase == Phase.SUPPLEMENT ? news.check(id,name,d,industry)
+                    : BriefNews.check(id,name,d,industry);
+        }, phase);
         LocalDateTime finished = BriefCalendar.now();
-        requireWindow(day, finished);
+        phase.requireWindow(day, finished);
         if (finished.isBefore(observed)) throw new IOException("手机时间发生变化，请重新核实行情");
         verifyFresh(market, report, observed, finished);
         return report.put("quoteRequested",requested.format(CLOCK)).put("quoteReceived",observed.format(CLOCK))
@@ -146,7 +181,7 @@ public final class BriefEngine {
         if (count * 100 < report.getInt("total") * 95) throw new IOException("核对期间有效行情已不足 95%");
         for (int i = 0; i < selected.length(); i++) {
             LocalTime time = LocalTime.parse(selected.getJSONObject(i).getString("quoteTime"), CLOCK);
-            if (observed.toLocalDate().atTime(time).isBefore(finished.minusSeconds(120)))
+            if (!current(observed.toLocalDate().atTime(time), finished))
                 throw new IOException("候选行情已过期");
         }
         report.put("valid", count);
@@ -167,10 +202,15 @@ public final class BriefEngine {
         if (!finite(q, "price", "prev", "amount") || q.optDouble("price") <= 0
                 || q.optDouble("prev") <= 0 || q.optDouble("amount") <= 0) return false;
         try {
-            LocalDateTime tick = LocalDateTime.parse(q.optString("time"), STAMP);
-            return tick.toLocalDate().equals(now.toLocalDate()) && !tick.toLocalTime().isBefore(START)
-                    && !tick.isAfter(now) && !tick.isBefore(now.minusSeconds(120));
+            return current(LocalDateTime.parse(q.optString("time"), STAMP), now);
         } catch (DateTimeException invalid) { return false; }
+    }
+
+    private static boolean current(LocalDateTime tick, LocalDateTime now) {
+        if (!tick.toLocalDate().equals(now.toLocalDate()) || tick.isAfter(now)) return false;
+        // After the close, never carry over a 14:59 tick even for a few seconds.
+        if (!now.toLocalTime().isBefore(CLOSE)) return !tick.toLocalTime().isBefore(CLOSE);
+        return !tick.toLocalTime().isBefore(BriefCalendar.START) && !tick.isBefore(now.minusSeconds(120));
     }
 
     static List<JSONObject> quotes(Set<String> ids, JSONObject market, LocalDateTime now) throws IOException {
@@ -185,7 +225,19 @@ public final class BriefEngine {
             if (!ids.contains(id) || !seen.add(id)) throw new IOException("行情代码重复或不在当日名单");
             if (current(q, now)) out.add(q);
         }
-        if (out.size() * 100 < ids.size() * 95) throw new IOException("14 点后两分钟内的有效行情不足 95%");
+        if (out.size() * 100 < ids.size() * 95) {
+            int ahead=0;
+            for(int i=0;i<quotes.length();i++){
+                try{
+                    LocalDateTime stamp=LocalDateTime.parse(quotes.optJSONObject(i).optString("time"),STAMP);
+                    if(stamp.isAfter(now))ahead++;
+                }catch(DateTimeException invalid){ /* Excluded above. */ }
+            }
+            if(ahead*100>ids.size()*5)
+                throw new IOException("部分行情时间晚于手机时间，请检查手机是否已自动校时后重试。");
+            String basis=now.toLocalTime().isBefore(CLOSE)?"近两分钟的有效行情":"当日收盘行情";
+            throw new IOException(basis+"仅 "+out.size()+" 只，覆盖不足 95%，请稍后重试。");
+        }
         out.sort(Comparator.comparing(q -> q.optString("id")));
         return out;
     }
@@ -261,8 +313,13 @@ public final class BriefEngine {
 
     static JSONObject select(Set<String> ids, JSONObject market, JSONObject factors, Map<String, BriefHistory> history,
                              LocalDateTime now, News news) throws Exception {
+        return select(ids, market, factors, history, now, news, Phase.REGULAR);
+    }
+
+    static JSONObject select(Set<String> ids, JSONObject market, JSONObject factors, Map<String, BriefHistory> history,
+                             LocalDateTime now, News news, Phase phase) throws Exception {
         LocalDate day = now.toLocalDate();
-        requireWindow(day, now);
+        phase.requireWindow(day, now);
         List<JSONObject> rows = quotes(ids, market, now), eligible = new ArrayList<>();
         int[] sessions = new int[20];
         LocalDate date = day;
@@ -321,12 +378,15 @@ public final class BriefEngine {
                 : insufficient ? "部分必要数据尚未核实，暂停推荐。" : "今日没有股票通过全部筛选条件。";
         if (unchecked > 0) reason += "关键公告无法核实 " + unchecked + " 只。";
         if (missing > 0) reason += "必要指标不足 " + missing + " 只。";
-        return new JSONObject().put("date", day.toString()).put("rule", RULE)
+        JSONObject report = new JSONObject().put("date", day.toString()).put("rule", RULE)
                 .put("status", published ? "published" : insufficient ? "insufficient" : "empty")
                 .put("total", ids.size()).put("valid", rows.size()).put("eligible", eligible.size())
                 .put("excluded", unchecked + missing + vetoed).put("missing", missing)
                 .put("unchecked", unchecked).put("vetoed", vetoed).put("reviewed", reviewed)
                 .put("reason", reason).put("picks", picks);
+        if (phase == Phase.SUPPLEMENT)
+            report.put("quoteBasis", now.toLocalTime().isBefore(CLOSE) ? "live" : "close");
+        return report;
     }
 
     public static JSONObject demo() {

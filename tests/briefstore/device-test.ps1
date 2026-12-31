@@ -1,6 +1,6 @@
 # Standalone debug APK. Run with -Serial emulator-XXXX on a disposable
 # emulator to exercise real SQLite and the system folder picker.
-param([ValidatePattern('^emulator-[0-9]+$')][string]$Serial)
+param([ValidatePattern('^emulator-[0-9]+$')][string]$Serial, [switch]$SupplementOnly)
 $ErrorActionPreference = 'Stop'
 if (!$env:JAVA_HOME) { $env:JAVA_HOME = "$env:ProgramFiles\Android\Android Studio\jbr" }
 $sdk = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { "$env:LOCALAPPDATA\Android\Sdk" }
@@ -31,16 +31,19 @@ $adb = "$sdk\platform-tools\adb.exe"
 $pkg = 'cn.investdesk.briefstoretest'
 $folder = 'BriefTest-' + [guid]::NewGuid().ToString('N')
 if (& $adb -s $Serial shell pm path $pkg) { throw 'A test APK is already installed. Use a fresh emulator.' }
-& $adb -s $Serial shell mkdir -p "/sdcard/Documents/$folder"
-if ($LASTEXITCODE) { throw 'Unable to prepare a new test folder' }
+if (!$SupplementOnly) {
+    & $adb -s $Serial shell mkdir -p "/sdcard/Documents/$folder"
+    if ($LASTEXITCODE) { throw 'Unable to prepare a new test folder' }
+}
 & $adb -s $Serial install "$stage\signed.apk"
 if ($LASTEXITCODE) { throw 'Test installation failed' }
 try {
-    Write-Output "In the system picker, select only the temporary folder Documents/$folder."
+    if ($SupplementOnly) { $folder = 'supplement-only' }
+    else { Write-Output "In the system picker, select only the temporary folder Documents/$folder." }
     $result = & $adb -s $Serial shell am instrument -w -e folder $folder "$pkg/cn.investdesk.mobile.StoreInstrument"
     $result
     if (!($result -match 'result=PASS ')) { throw 'Device test failed' }
 } finally {
     & $adb -s $Serial uninstall $pkg
-    Write-Output "Synthetic test files are in Documents/$folder on the disposable emulator."
+    if (!$SupplementOnly) { Write-Output "Synthetic test files are in Documents/$folder on the disposable emulator." }
 }

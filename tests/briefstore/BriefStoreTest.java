@@ -39,7 +39,78 @@ public final class BriefStoreTest {
         catch (IOException expected) { return; }
         throw new AssertionError("accepted malformed backup");
     }
+    static JSONObject failed(LocalDate day, String status) throws Exception {
+        return new JSONObject("{mode:'trial',completed:'14:10:00',reason:'保留原始说明',picks:[]}")
+                .put("status", status).put("date", day.toString());
+    }
+    static JSONObject supplement(LocalDate day, String time, String quote, JSONObject bars) throws Exception {
+        JSONObject value = issue(bars).put("date",day.toString()).put("supplement",true)
+                .put("started","14:10:00").put("completed",time).put("attempts",1)
+                .put("newsThrough","14:10:00").put("quoteRequested","14:10:00")
+                .put("quoteReceived",time).put("quoteBasis",time.compareTo("15:00:00")>=0 ? "close" : "live");
+        value.getJSONArray("picks").getJSONObject(0).put("quoteDate",day.toString()).put("quoteTime",quote);
+        return value;
+    }
+    static JSONObject readOne(JSONObject row) throws Exception {
+        return BriefArchive.read(new ByteArrayInputStream(encode(row)),NOW).entries.get(0);
+    }
+    static void supplementChecks() throws Exception {
+        LocalDateTime at = START.atTime(14,10);
+        JSONObject missed = failed(START,"missed");
+        check(!BriefStore.canSupplement(null,at.minusSeconds(1)) && BriefStore.canSupplement(null,at)
+                && BriefStore.canSupplement(missed,START.atTime(23,59,59)), "same-day supplement window");
+        for (String status : new String[]{"missed","timeout","insufficient"}) {
+            JSONObject old = failed(START,status);
+            check(BriefStore.canSupplement(old,at), "eligible failure " + status);
+            JSONObject row = readOne(supplement(START,"14:10:00","14:08:00",bars()).put("original",old));
+            check(row.getJSONObject("original").toString().equals(old.toString()),"original failure preserved");
+        }
+        check(!BriefStore.canSupplement(failed(START,"empty"),at)
+                && !BriefStore.canSupplement(issue(bars()),at)
+                && !BriefStore.canSupplement(missed,at.plusDays(1))
+                && !BriefStore.canSupplement(missed,at.plusDays(1).toLocalDate().atStartOfDay())
+                && !BriefStore.canSupplement(null,at.minusDays(1))
+                && !BriefStore.canSupplement(null,LocalDateTime.parse("2027-01-01T14:22"))
+                && !BriefStore.canSupplement(null,LocalDateTime.parse("2028-01-05T14:22")),"no re-pick or backdating");
+        JSONObject saved = readOne(supplement(START,"14:22:30","14:22:11",bars()).put("original",missed));
+        check(!BriefStore.canSupplement(saved,at) && saved.getBoolean("supplement"),"supplement immutable");
+        JSONObject review = saved.getJSONArray("picks").getJSONObject(0).getJSONObject("review");
+        check(review.getDouble("close")==3 && review.getDouble("high")==4 && review.getDouble("low")==-6,
+                "review counts T+1 to T+7, no T0 leakage");
+        JSONObject after = readOne(supplement(START,"23:59:59","15:00:00",bars()));
+        check("close".equals(after.getString("quoteBasis")) && !after.has("original"),"after-hours readback");
+        JSONObject empty = readOne(supplement(START,"15:00:00","15:00:00",bars())
+                .put("eligible",0).put("picks",new JSONArray()).put("status","empty"));
+        JSONObject totals = BriefReview.summary(new JSONArray().put(saved).put(empty).put(missed));
+        check(totals.getInt("supplements")==2 && totals.getInt("validDays")==2 && totals.getInt("failedDays")==1
+                && totals.getInt("done")==1 && totals.getInt("emptyDays")==1,"count recovery once per day");
+        JSONObject incomplete = bars();
+        incomplete.remove(DAYS.get(3));
+        JSONObject patch = supplement(START,"14:22:30","14:22:11",incomplete).put("original",missed);
+        check(!BriefReview.merge(patch,new JSONObject(saved.toString()).put("supplement",false),END)
+                && BriefReview.merge(patch,saved,END) && !BriefReview.merge(patch,saved,END)
+                && patch.getJSONObject("original").toString().equals(missed.toString()),"supplement review merge");
+        reject(encode(supplement(START,"14:22:30","14:20:29",bars())));
+        reject(encode(supplement(START,"14:22:30","14:22:31",bars())));
+        reject(encode(supplement(START,"14:22:30","14:22:11",bars()).put("quoteReceived","14:22:10")));
+        reject(encode(supplement(START,"14:22:30","14:22:11",bars()).put("started","14:09:59")));
+        reject(encode(supplement(START,"14:22:30","14:22:11",bars()).put("newsThrough","14:09:59")));
+        reject(encode(supplement(START,"14:22:30","14:22:11",bars()).put("newsThrough","14:22:31")));
+        reject(encode(supplement(START,"15:00:00","14:59:59",bars())));
+        reject(encode(supplement(START,"15:15:00","15:00:00",bars()).put("quoteBasis","live")));
+        reject(encode(supplement(START,"15:15:00","15:00:00",bars()).put("supplement",false)));
+        reject(encode(supplement(START,"15:15:00","15:00:00",bars()).put("original",issue(bars()))));
+        reject(encode(supplement(START,"15:15:00","15:00:00",bars()).put("original",failed(END,"timeout"))));
+        reject(encode(supplement(START,"15:15:00","15:00:00",bars()).put("original",
+                failed(START,"missed").put("original",missed))));
+        reject(encode(supplement(END,"15:15:00","15:00:00",new JSONObject())));
+        reject(encode(issue(bars()).put("original",missed)));
+        reject(encode(missed.put("supplement",true)));
+        after.getJSONArray("picks").getJSONObject(0).put("quoteDate",END.toString());
+        reject(encode(after));
+    }
     public static void main(String[] args) throws Exception {
+        supplementChecks();
         check(DAYS.size() == 8 && DAYS.get(7).equals(END.toString()),"exchange date window");
         check(BriefReview.lastClose(END.atTime(14,59)).equals(END.minusDays(1)),"intraday");
         check(BriefReview.lastClose(NOW).equals(END),"completed close");
@@ -96,6 +167,6 @@ public final class BriefStoreTest {
         JSONObject expired = issue(bars());
         BriefStore.expire(expired);
         check(expired.getJSONArray("picks").length()==0 && "timeout".equals(expired.getString("status")),"hide late picks");
-        System.out.println("Brief archive, cutoff, restore merge, seven-session review and totals checks passed.");
+        System.out.println("Brief archive, cutoff, same-day supplement, restore merge, seven-session review and totals checks passed.");
     }
 }

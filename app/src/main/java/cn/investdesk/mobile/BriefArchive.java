@@ -44,6 +44,31 @@ final class BriefArchive {
         check(o.opt(field) instanceof Number && Double.isFinite(o.optDouble(field)));
         return o.optDouble(field);
     }
+    private static LocalTime clock(JSONObject o, String field) throws IOException {
+        String value = text(o, field, 8);
+        check(value.length() == 8);
+        return LocalTime.parse(value);
+    }
+    private static LocalTime validateSupplement(JSONObject issue, LocalDate date, LocalTime completed,
+                                                 LocalDateTime now) throws JSONException, IOException {
+        LocalTime started = clock(issue, "started");
+        LocalTime through = clock(issue, "newsThrough");
+        LocalTime requested = clock(issue, "quoteRequested");
+        LocalTime received = clock(issue, "quoteReceived");
+        check(!started.isBefore(BriefCalendar.END) && !through.isBefore(started) && !requested.isBefore(through)
+                && !received.isBefore(requested) && !completed.isBefore(received));
+        boolean closed = completed.getHour() >= 15;
+        check((received.getHour() >= 15) == closed && (closed ? "close" : "live").equals(issue.opt("quoteBasis")));
+        if (issue.has("original")) {
+            JSONObject original = issue.getJSONObject("original");
+            // Only an actual prior failure for this date is permitted here.
+            // failedIssue also rules out nested restore chains.
+            check(BriefStore.failedIssue(original) && date.toString().equals(original.opt("date"))
+                    && !clock(original, "completed").isAfter(completed));
+            validate(original, now);
+        }
+        return received;
+    }
     static void validate(JSONObject issue, LocalDateTime now) throws JSONException, IOException {
         LocalDate date = LocalDate.parse(text(issue, "date", 10));
         check(!date.isAfter(now.toLocalDate()) && BriefCalendar.trading(date) && !issue.optBoolean("demo")
@@ -51,12 +76,17 @@ final class BriefArchive {
         String status = text(issue, "status", 20);
         check(Arrays.asList("published","empty","insufficient","missed","timeout").contains(status));
         text(issue, "reason", 4096);
-        LocalTime time = LocalTime.parse(text(issue, "completed", 8));
+        check(!issue.has("supplement") || issue.opt("supplement") instanceof Boolean);
+        boolean supplement = issue.optBoolean("supplement");
+        boolean finished = status.equals("published") || status.equals("empty");
+        check((!supplement || finished) && (supplement || !issue.has("original")));
+        LocalTime time = supplement ? clock(issue, "completed") : LocalTime.parse(text(issue, "completed", 8));
+        LocalTime observed = supplement ? validateSupplement(issue, date, time, now) : time;
         JSONArray picks = issue.getJSONArray("picks");
         check(picks.length() <= 2 && ((picks.length() > 0) == status.equals("published")));
-        if (status.equals("published") || status.equals("empty")) {
+        if (finished) {
             text(issue, "rule", 128);
-            check(time.getHour() == 14 && time.getMinute() < 10 && !date.atTime(time).isAfter(now));
+            check((supplement || (time.getHour() == 14 && time.getMinute() < 10)) && !date.atTime(time).isAfter(now));
             for (String field : new String[]{"total","valid","eligible","excluded"}) {
                 double count = number(issue,field);
                 check(count >= 0 && count <= 100000 && count == Math.rint(count));
@@ -72,8 +102,12 @@ final class BriefArchive {
             check(id.matches("(?:sh(?:60[0135]|688)|sz(?:00[0123]|30[012]))[0-9]{3}") && ids.add(id));
             text(p,"name",64); text(p,"reason",4096); text(p,"risk",4096); text(p,"board",64);
             LocalTime quote = LocalTime.parse(text(p,"quoteTime",8));
-            check(!p.has("quoteDate") || date.toString().equals(p.opt("quoteDate")));
-            check(quote.getHour() == 14 && quote.getMinute() < 10 && !quote.isAfter(time));
+            check((!supplement && !p.has("quoteDate")) || date.toString().equals(p.opt("quoteDate")));
+            check(!quote.isAfter(observed));
+            if (supplement) {
+                check(time.getHour() >= 15 ? quote.getHour() >= 15
+                        : quote.getHour() == 14 && !quote.isBefore(time.minusSeconds(120)));
+            } else check(quote.getHour() == 14 && quote.getMinute() < 10);
             double price = number(p,"price"), score = number(p,"score");
             check(price > 0 && score >= 0 && score <= 100 && number(p,"low") > 0
                     && number(p,"high") >= p.getDouble("low"));

@@ -7,6 +7,7 @@ import android.os.Bundle;
 import android.provider.DocumentsContract;
 import org.json.*;
 import java.io.*;
+import java.time.*;
 import java.util.concurrent.*;
 import static cn.investdesk.mobile.BriefStoreTest.*;
 
@@ -20,11 +21,73 @@ public final class StoreInstrument extends Instrumentation {
         folder = args.getString("folder");
         start();
     }
+    // No SAF picker or system clock changes. Exercises the same SQLite transaction
+    // used by a manual scan, with fixed simulated stocks and the device clock.
+    private String supplements(Context context) throws Exception {
+        LocalDateTime now = BriefCalendar.now();
+        LocalDate today = now.toLocalDate();
+        String live = "direct save outside supplement window";
+        if (BriefCalendar.supplementWindow(now)) {
+            JSONObject failure = failed(today,"missed");
+            check(BriefStore.save(context,failure),"original missed issue");
+            long revision = BriefStore.revision(context);
+            check(!BriefStore.saveSupplement(context,failed(today,"insufficient"))
+                    && BriefStore.revision(context)==revision,"failed retry is not final");
+            String time = now.format(BriefCalendar.HMS);
+            JSONObject report = supplement(today,time,now.getHour()>=15 ? "15:00:00" : time,new JSONObject());
+            check(!BriefStore.save(context,report),"supplement requires separate path");
+            JSONObject bad = new JSONObject(report.toString());
+            bad.getJSONArray("picks").getJSONObject(0).put("quoteDate",today.minusDays(1).toString());
+            try { BriefStore.saveSupplement(context,bad); throw new AssertionError("bad tick accepted"); }
+            catch (IOException ok) { /* transaction must roll back */ }
+            check(BriefStore.get(context,today.toString()).toString().equals(failure.toString())
+                    && BriefStore.revision(context)==revision,"did not damage original");
+            ExecutorService pool = Executors.newFixedThreadPool(2);
+            try {
+                Callable<Boolean> save = () -> BriefStore.saveSupplement(context,new JSONObject(report.toString()));
+                Future<Boolean> first = pool.submit(save), second = pool.submit(save);
+                check(first.get() != second.get(),"only one concurrent save can win");
+            } finally { pool.shutdownNow(); }
+            JSONObject stored = BriefStore.get(context,today.toString());
+            check(stored.getBoolean("supplement") && stored.getJSONObject("original").toString().equals(failure.toString())
+                    && stored.getString("completed").compareTo(time)>=0 && BriefStore.revision(context)==revision+1
+                    && !BriefStore.saveSupplement(context,report),"actual time, original, revision, duplicate");
+            check(BriefStore.waiting(context).length()==1,"included in review queue");
+            live = "concurrent same-day supplement and rollback";
+        } else {
+            check(!BriefStore.saveSupplement(context,supplement(today,"14:10:10","14:10:00",new JSONObject())),
+                    "out-of-window save");
+        }
+        check(!BriefStore.saveSupplement(context,supplement(START,"14:22:00","14:21:05",bars())),
+                "cannot backdate");
+        JSONObject missed = failed(START,"timeout");
+        check(BriefStore.save(context,missed),"prior timeout");
+        JSONObject archived = supplement(START,"16:30:00","15:00:00",bars());
+        BriefArchive file = BriefArchive.read(new ByteArrayInputStream(encode(archived)),NOW);
+        long before = BriefStore.revision(context);
+        check(BriefStore.importArchive(context,file,false).getInt("updated")==1
+                && before==BriefStore.revision(context),"supplement preview is read-only");
+        check(BriefStore.importArchive(context,file,true).getInt("updated")==1
+                && BriefStore.importArchive(context,file,true).getInt("skipped")==1
+                && BriefStore.revision(context)==before+1,"restore exactly once");
+        BriefArchive stale = BriefArchive.read(new ByteArrayInputStream(encode(missed)),NOW);
+        check(BriefStore.importArchive(context,stale,true).getInt("skipped")==1,"old backup cannot undo supplement");
+        JSONObject restored = BriefStore.get(context,START.toString());
+        check(restored.getJSONObject("original").toString().equals(missed.toString())
+                && "done".equals(restored.getJSONArray("picks").getJSONObject(0).getJSONObject("review").getString("status")),
+                "retained failure and complete review");
+        return "PASS SQLite, " + live + ", restore, duplicate, audit, stale";
+    }
     @Override public void onStart() {
         Bundle out = new Bundle();
         try {
             Context context = getTargetContext();
             check(BriefStore.list(context).length() == 0,"Use a fresh, standalone test installation");
+            if ("supplement-only".equals(folder)) {
+                out.putString("result",supplements(context));
+                finish(Activity.RESULT_OK,out);
+                return;
+            }
             startActivitySync(new Intent(context,PickTreeActivity.class)
                     .putExtra("folder",folder).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             check(ready.await(180,TimeUnit.SECONDS) && tree != null,"choose temporary directory");

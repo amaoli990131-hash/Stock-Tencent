@@ -42,7 +42,22 @@ public final class BriefStore extends SQLiteOpenHelper {
     }
     static void expire(JSONObject issue) throws JSONException {
         issue.put("status", "timeout").put("picks", new JSONArray()).put("eligible", 0)
-                .put("completed", "14:10:00").put("reason", "14:10 前未能完成筛选和留档，今日不再补选。");
+                .put("completed", "14:10:00").put("reason", "14:10 前未能完成定时筛选和留档。");
+    }
+
+    // A completed screen with zero eligible stocks is a valid result. Never
+    // re-run it to fish for different candidates later in the day.
+    static boolean failedIssue(JSONObject issue) {
+        String status = issue.optString("status");
+        JSONArray picks = issue.optJSONArray("picks");
+        return ("missed".equals(status) || "timeout".equals(status) || "insufficient".equals(status))
+                && !issue.optBoolean("supplement") && !issue.has("original") && !issue.optBoolean("demo")
+                && picks != null && picks.length() == 0;
+    }
+    static boolean canSupplement(JSONObject existing, LocalDateTime now) {
+        return BriefCalendar.supplementWindow(now)
+                && (existing == null || (failedIssue(existing)
+                    && now.toLocalDate().toString().equals(existing.opt("date"))));
     }
 
     private static int waitingFlag(JSONObject issue) throws JSONException {
@@ -61,6 +76,12 @@ public final class BriefStore extends SQLiteOpenHelper {
                 new Object[]{issue.toString(),waitingFlag(issue),System.currentTimeMillis(),issue.getString("date")});
     }
     public static boolean save(Context context, JSONObject value) throws IOException {
+        return save(context, value, false);
+    }
+    public static boolean saveSupplement(Context context, JSONObject report) throws IOException {
+        return save(context, report, true);
+    }
+    private static boolean save(Context context, JSONObject value, boolean supplement) throws IOException {
         try {
             JSONObject issue = new JSONObject(value.toString());
             LocalDate date = LocalDate.parse(issue.getString("date"));
@@ -68,15 +89,24 @@ public final class BriefStore extends SQLiteOpenHelper {
                 throw new IOException("演示数据不可写入往期内参");
             String status = issue.getString("status");
             boolean timed = "published".equals(status) || "empty".equals(status);
+            if (issue.has("original") || (!supplement && issue.optBoolean("supplement"))
+                    || (supplement && !timed)) return false;
             SQLiteDatabase db = db(context);
             db.beginTransaction();
             try {
-                if (read(db, date.toString()) != null) return false;
+                JSONObject existing = read(db, date.toString());
                 LocalDateTime now = BriefCalendar.now();
-                if (date.isAfter(now.toLocalDate()) || !BriefCalendar.trading(date)
-                        || (timed && now.isBefore(date.atTime(14, 0)))) throw new IOException("尚未到交易日出刊时间");
-                if (timed && !beforeDeadline(date, now)) expire(issue);
-                else if (timed || issue.optString("completed").isEmpty()) issue.put("completed", now.format(CLOCK));
+                if (supplement) {
+                    if (!date.equals(now.toLocalDate()) || !canSupplement(existing, now)) return false;
+                    issue.put("supplement", true).put("completed", now.format(CLOCK));
+                    if (existing != null) issue.put("original", existing);
+                } else {
+                    if (existing != null) return false;
+                    if (date.isAfter(now.toLocalDate()) || !BriefCalendar.trading(date)
+                            || (timed && now.isBefore(date.atTime(14, 0)))) throw new IOException("尚未到交易日出刊时间");
+                    if (timed && !beforeDeadline(date, now)) expire(issue);
+                    else if (timed || issue.optString("completed").isEmpty()) issue.put("completed", now.format(CLOCK));
+                }
                 issue.put("mode", "trial");
                 JSONArray picks = issue.getJSONArray("picks");
                 for (int i = 0; i < picks.length(); i++) {
@@ -85,10 +115,14 @@ public final class BriefStore extends SQLiteOpenHelper {
                             date, new JSONObject()));
                 }
                 BriefArchive.validate(issue, now);
-                insert(db, issue);
-                // An insert can block on I/O. Do not expose its provisional
+                if (existing == null) insert(db, issue);
+                else revise(db, issue);
+                // A write can block on I/O. Do not expose its provisional
                 // picks before the final wall-clock check in this transaction.
-                if (timed && !beforeDeadline(date, BriefCalendar.now())) {
+                if (supplement) {
+                    LocalDateTime end = BriefCalendar.now();
+                    if (end.isBefore(now) || !end.toLocalDate().equals(date)) return false;
+                } else if (timed && !beforeDeadline(date, BriefCalendar.now())) {
                     expire(issue);
                     revise(db, issue);
                 }
@@ -181,6 +215,14 @@ public final class BriefStore extends SQLiteOpenHelper {
                     if (here == null) {
                         if (apply) insert(db, item);
                         added++;
+                    } else if (item.optBoolean("supplement") && failedIssue(here)
+                            && here.getString("completed").compareTo(item.getString("completed")) <= 0) {
+                        // Restore the completed screen over an older failure-only
+                        // backup. Never replace a valid selection or drop its audit.
+                        JSONObject restored = new JSONObject(item.toString()).put("original", here);
+                        BriefArchive.validate(restored, now);
+                        if (apply) revise(db, restored);
+                        updated++;
                     } else if (!date.equals(now.toLocalDate().toString())
                             && BriefReview.merge(here, item, BriefReview.lastClose(now))) {
                         if (apply) revise(db, here);

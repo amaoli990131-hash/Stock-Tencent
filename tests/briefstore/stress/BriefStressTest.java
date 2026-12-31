@@ -4,6 +4,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.List;
 import org.json.JSONArray;
@@ -12,6 +13,7 @@ import org.json.JSONObject;
 // D4 uses a separate JVM and class path. These artificial sessions exercise
 // archive volume only. They do not model exchange holidays or device storage.
 final class BriefCalendar {
+    static final LocalTime END = LocalTime.of(14,10);
     static boolean trading(LocalDate date) {
         return date.getDayOfWeek().getValue() <= 5 && date.getDayOfMonth() > 2;
     }
@@ -45,16 +47,24 @@ public final class BriefStressTest {
                         .put("review", BriefReview.calculate(10, sessions, through, bars)));
             }
         }
-        return new JSONObject("{mode:'trial',rule:'v1',total:5000,valid:4900,excluded:1,reason:'模拟记录'}")
+        JSONObject issue = new JSONObject("{mode:'trial',rule:'v1',total:5000,valid:4900,excluded:1,reason:'模拟记录'}")
                 .put("date", date.toString()).put("status", status).put("eligible", picks.length())
                 .put("completed", age % 10 < 7 ? "14:00:30" : "14:10:00").put("picks", picks);
+        if (age % 10 == 0) {
+            for (int i=0; i<picks.length(); i++) picks.getJSONObject(i).put("quoteTime","15:00:00");
+            issue.put("supplement",true).put("started","15:03:00").put("newsThrough","15:04:00")
+                    .put("quoteRequested","15:04:30").put("quoteReceived","15:04:50")
+                    .put("quoteBasis","close").put("completed","15:05:00")
+                    .put("original",BriefStoreTest.failed(date,"missed"));
+        }
+        return issue;
     }
 
     private static JSONObject verifySummary(JSONArray issues) throws Exception {
         JSONObject s = BriefReview.summary(issues);
         // 750 published pairs, including six recent pairs and 25 incomplete pairs.
         check(s.getInt("validDays") == 875 && s.getInt("emptyDays") == 125
-                && s.getInt("failedDays") == 375, "issue totals " + s);
+                && s.getInt("failedDays") == 375 && s.getInt("supplements") == 125, "issue totals " + s);
         check(s.getInt("count") == 1500 && s.getInt("tracking") == 12 && s.getInt("pending") == 50
                 && s.getInt("done") == 1438, "review totals " + s);
         check(s.getInt("up") == 719 && s.getInt("hit") == 1438

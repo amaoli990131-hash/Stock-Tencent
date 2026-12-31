@@ -98,6 +98,7 @@ public final class BriefReview {
         JSONArray other = incoming.getJSONArray("picks");
         if (picks.length() == 0 || picks.length() != other.length()
                 || !current.getString("date").equals(incoming.getString("date"))
+                || current.optBoolean("supplement") != incoming.optBoolean("supplement")
                 || !current.optString("rule").equals(incoming.optString("rule"))) return false;
         for (int i = 0; i < picks.length(); i++) {
             JSONObject a = picks.getJSONObject(i), b = other.getJSONObject(i);
@@ -194,14 +195,16 @@ public final class BriefReview {
     }
 
     public static JSONObject summary(JSONArray issues) throws IOException {
-        int done = 0, tracking = 0, pending = 0, up = 0, hit = 0, valid = 0, empty = 0;
+        int done = 0, tracking = 0, pending = 0, up = 0, hit = 0, valid = 0, empty = 0, supplements = 0;
         double sum = 0, worst = Double.POSITIVE_INFINITY;
         try {
             for (int i = 0; i < issues.length(); i++) {
                 JSONObject issue = issues.getJSONObject(i);
-                if ("empty".equals(issue.optString("status"))) { empty++; valid++; continue; }
-                if (!"published".equals(issue.optString("status"))) continue;
+                boolean noPicks = "empty".equals(issue.optString("status"));
+                if (!noPicks && !"published".equals(issue.optString("status"))) continue;
                 valid++;
+                if (issue.optBoolean("supplement")) supplements++;
+                if (noPicks) { empty++; continue; }
                 JSONArray picks = issue.getJSONArray("picks");
                 for (int j = 0; j < picks.length(); j++) {
                     JSONObject r = picks.getJSONObject(j).optJSONObject("review");
@@ -219,6 +222,7 @@ public final class BriefReview {
             return new JSONObject().put("done", done).put("tracking", tracking).put("pending", pending)
                     .put("count", done + tracking + pending).put("up", up).put("hit", hit)
                     .put("validDays", valid).put("emptyDays", empty).put("failedDays",issues.length()-valid)
+                    .put("supplements", supplements)
                     .put("avg", done > 0 ? sum / done : JSONObject.NULL)
                     .put("worst", done > 0 ? worst : JSONObject.NULL);
         } catch (JSONException e) {

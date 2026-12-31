@@ -15,6 +15,7 @@ final class BriefTasks {
     static final ExecutorService io=Executors.newFixedThreadPool(3);
     private static final ExecutorService daily=Executors.newSingleThreadExecutor();
     private static final AtomicBoolean active=new AtomicBoolean(), preparing=new AtomicBoolean();
+    private static volatile boolean supplementing;
     private static final AtomicInteger generation=new AtomicInteger();
     private static final Object stopLock=new Object();
     static SharedPreferences prefs(Context c){return c.getSharedPreferences("brief-settings",Context.MODE_PRIVATE);}
@@ -32,9 +33,13 @@ final class BriefTasks {
         return e instanceof IOException&&s!=null&&s.matches("[\u3400-\u9fff].{0,90}")&&!s.contains("/")?s:fallback;
     }
     static JSONObject state(Context c)throws Exception{
+        LocalDateTime at=now();
+        String date=at.toLocalDate().toString();
+        JSONObject current=null;
         JSONArray issues=BriefStore.list(c);
         JSONObject summary=BriefReview.summary(issues);
         for(int n=0;n<issues.length();n++){
+            if(date.equals(issues.getJSONObject(n).optString("date")))current=issues.getJSONObject(n);
             JSONArray ps=issues.getJSONObject(n).getJSONArray("picks");
             for(int k=0;k<ps.length();k++){
                 JSONObject review=ps.getJSONObject(k).optJSONObject("review");
@@ -44,12 +49,19 @@ final class BriefTasks {
         JSONObject demo=null;
         try{demo=BriefEngine.demo().put("mode","demo").put("completed","14:01:00");}
         catch(RuntimeException ignored){ /* Never block history on an unavailable sample. */ }
-        return new JSONObject().put("today",today().toString()).put("enabled",BriefAlarm.enabled(c))
+        SharedPreferences pref=prefs(c);
+        boolean allowed=BriefStore.canSupplement(current,at);
+        boolean working=supplementing;
+        String error=allowed&&!working&&date.equals(pref.getString("supplementDate",""))?
+                pref.getString("supplementError",""):"";
+        return new JSONObject().put("today",date).put("enabled",BriefAlarm.enabled(c))
+                .put("canSupplement",allowed).put("supplementing",working).put("supplementError",error)
+                .put("afterClose",!at.toLocalTime().isBefore(LocalTime.of(15,0)))
                 .put("running",active.get()||preparing.get()).put("exact",BriefAlarm.exact(c))
                 .put("notify",BriefService.allowed(c))
                 .put("next",BriefAlarm.summary(c)).put("news",BriefNews.status(c))
-                .put("message",today().toString().equals(prefs(c).getString("messageDate",""))?
-                        prefs(c).getString("message",""):"").put("backup",BriefBackup.status(c))
+                .put("message",date.equals(pref.getString("messageDate",""))?
+                        pref.getString("message",""):"").put("backup",BriefBackup.status(c))
                 .put("issues",issues).put("summary",summary).put("demo",demo);
     }
     static void reconcile(Context c){
@@ -74,13 +86,13 @@ final class BriefTasks {
                 if(trading(d)&&BriefStore.get(c,d.toString())==null){
                     boolean started=d.toString().equals(p.getString("started",""));
                     changed|=BriefStore.save(c,failure(d,started?"timeout":"missed",started?
-                            "任务中断，未在截止前完成筛选。":"截止前没有运行记录，不使用事后行情补选。"));
+                            "任务中断，未在截止前完成筛选。":"常规出刊截止前没有运行记录。"));
                 }
                 d=d.plusDays(1);
             }
             if(BriefAlarm.enabled(c))p.edit().putString("cursor",d.toString()).apply();
             if(changed){
-                message(c,"已记录未完成的交易日，未补选股票。");
+                message(c,"已记录未完成的交易日。");
                 backup(c);
             }
         }catch(Exception e){message(c,safe(e,"历史核对未完成，稍后重试。"));}
@@ -139,6 +151,64 @@ final class BriefTasks {
             BriefStore.addComments(c,saved.getString("date"),comments);
         }catch(Exception ignored){/* Rule text is always available without a model. */}
     }
+    /** A single, user-initiated attempt. Failed supplements never finalize an
+     * empty edition or replace the original failure. A retry fetches new data. */
+    static void supplement(Context c,String date,BooleanSupplier stopped,Runnable done){
+        if(!active.compareAndSet(false,true)){done.run();return;}
+        int ticket=generation.get();
+        supplementing=true;
+        daily.execute(()->{
+            String msg="",error="";
+            boolean saved=false;
+            try{
+                LocalDateTime began=now();
+                if(!date.equals(began.toLocalDate().toString())||!supplementWindow(began)){
+                    msg="补选只在当天有效。";return;
+                }
+                if(!BriefStore.canSupplement(BriefStore.get(c,date),began)){
+                    msg="本期已有有效结果，保留原记录。";return;
+                }
+                prefs(c).edit().remove("supplementError").putString("supplementDate",date).apply();
+                message(c,"正在重新核查当日公告和快讯…");
+                BriefNews.Batch news=BriefNews.supplement(c,began);
+                if(stopped.getAsBoolean()||ticket!=generation.get())return;
+                message(c,"正在核对沪深 A 股行情、财务指标和历史走势…");
+                JSONObject report=BriefEngine.scanSupplement(c,news);
+                if(stopped.getAsBoolean()||ticket!=generation.get())return;
+                if("insufficient".equals(report.optString("status"))){
+                    error=report.optString("quoteReceived")+" 核对 "+report.getInt("total")+" 只，"
+                            +report.getInt("valid")+" 只有效报价。"+report.optString("reason","资料尚未核实，请稍后重试。");
+                    return;
+                }
+                report.put("started",began.format(HMS)).put("attempts",1).put("mode","trial")
+                        .put("supplement",true).put("newsThrough",news.through.format(HMS));
+                if(!date.equals(report.getString("date"))||!BriefStore.saveSupplement(c,report)){
+                    error="数据已过期或今天已有结果，请查看最新记录。";return;
+                }
+                saved=true;
+                int count=report.getJSONArray("picks").length();
+                msg=count==0?"补选完成，今日无股票达标。":"补选完成 · 入选 "+count+" 只";
+                BriefService.notifyResult(c,msg,date);
+                if(count>0)comment(c,report);
+                try{BriefBackup.backup(c);}
+                catch(Exception e){msg+=" "+safe(e,"备份待处理，请检查文件夹和可用空间。");}
+            }catch(InterruptedException e){
+                Thread.currentThread().interrupt();
+                error="补选已中断，可在今天重试。";
+            }catch(Exception e){
+                if(!saved)error=safe(e,"补选资料未齐，请检查网络后重试。");
+            }finally{
+                boolean cancelled=stopped.getAsBoolean()||ticket!=generation.get();
+                if(!saved&&cancelled)error="补选已中断，可在今天重试。";
+                if(!error.isEmpty())prefs(c).edit().putString("supplementDate",date)
+                        .putString("supplementError",error).apply();
+                supplementing=false;
+                active.set(false);
+                message(c,date.equals(today().toString())?msg:"补选只在当天有效。");
+                done.run();
+            }
+        });
+    }
     static void scan(Context c,boolean manual,BooleanSupplier stopped,Runnable done){
         if(!active.compareAndSet(false,true)){done.run();return;}
         int ticket=generation.get();
@@ -178,7 +248,7 @@ final class BriefTasks {
                 }
                 if(stopped.getAsBoolean()||ticket!=generation.get())return;
                 if(report==null)report=incomplete!=null?incomplete:failure(day,"timeout",
-                        error.replaceFirst("[。！；，]+$","")+"，本期不再补选。");
+                        error.replaceFirst("[。！；，]+$","")+"，常规出刊已结束。");
                 report.put("mode","trial").put("started",began.format(HMS)).put("attempts",attempt)
                         .put("delayed",attempt>1||began.toLocalTime().isAfter(START.plusMinutes(1)));
                 if(ticket!=generation.get()||stopped.getAsBoolean())return;
@@ -187,7 +257,7 @@ final class BriefTasks {
                     prefs(c).edit().putString("last",day.toString()).apply();
                     String s=saved.getString("status");
                     msg="published".equals(s)?"本期已留档 · 入选 "+saved.getJSONArray("picks").length()+" 只":
-                        "empty".equals(s)?"今日无股票达标":"insufficient".equals(s)?"数据不足，今日暂停推荐。":"筛选超时，今日不再补选。";
+                        "empty".equals(s)?"今日无股票达标":"insufficient".equals(s)?"数据不足，当天 14:10 起可手动补选。":"常规筛选超时，今天可手动补选。";
                     if("published".equals(s)||"empty".equals(s))BriefService.notifyResult(c,msg,day.toString());
                     if("published".equals(s))comment(c,saved);
                     try{BriefBackup.backup(c);}

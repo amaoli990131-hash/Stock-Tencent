@@ -97,6 +97,25 @@ public class BriefNewsTest {
         JSONObject late=automatic("业绩预增");
         late.getJSONArray("events").getJSONObject(0).put("received",D+" 14:01:01");
         ok(!result(late,null).getBoolean("verified"));
+        LocalDateTime began=DAY.atTime(14,22,0,123456789), checked=DAY.atTime(14,22,12);
+        JSONObject live=automatic("业绩预增公告").put("through",D+" 14:22:10");
+        JSONObject row=live.getJSONArray("events").getJSONObject(0);
+        row.put("published",D+" 14:15:00").put("received",D+" 14:22:04").put("verified",D+" 14:22:10");
+        reject(()->BriefNews.activate(live,null,checked));
+        BriefNews.activate(automatic("减持公告"),null,checked);
+        BriefNews.Batch run=BriefNews.supplement(live,null,began,checked);
+        ok(run.through.equals(DAY.atTime(14,22,10)) && run.check(ID,"样本公司",DAY,"").getInt("delta")==3);
+        ok(BriefNews.check(ID,"样本公司",DAY).getInt("delta")==-5);
+        ok(!run.check(ID,"样本公司",DAY.plusDays(1),"").getBoolean("verified"));
+        reject(()->BriefNews.supplement(live,null,DAY.atTime(14,9,59),checked));
+        reject(()->BriefNews.supplement(live,null,began,DAY.plusDays(1).atStartOfDay()));
+        reject(()->BriefNews.supplement(live,null,began,DAY.atTime(14,22,9)));
+        reject(()->BriefNews.supplement(automatic("原公告"),null,began,checked));
+        reject(()->BriefNews.supplement(null,personal,began,checked));
+        row.put("published",D+" 14:22:11");
+        ok(!BriefNews.supplement(live,null,began,checked).check(ID,"样本公司",DAY,"").getBoolean("verified"));
+        row.put("published",D+" 14:15:00");
+        ok(BriefNews.supplement(live,null,DAY.atTime(14,10),checked).check(ID,"样本公司",DAY,"").getBoolean("verified"));
         System.out.println("Brief news checks passed: "+n);
     }
 }

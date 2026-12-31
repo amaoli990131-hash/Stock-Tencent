@@ -37,4 +37,7 @@ final class BriefCalendar {
     static boolean window(LocalDateTime t){
         return trading(t.toLocalDate())&&!t.toLocalTime().isBefore(START)&&t.toLocalTime().isBefore(END);
     }
+    static boolean supplementWindow(LocalDateTime t){
+        return trading(t.toLocalDate())&&!t.toLocalTime().isBefore(END);
+    }
 }

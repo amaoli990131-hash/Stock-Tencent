@@ -94,12 +94,27 @@ public final class BriefAlarm extends BroadcastReceiver {
         job(c,SCAN,at.plusSeconds(precise?80:0),45);
     }
     static void launch(Context c,boolean manual){
-        if(!window(now())){BriefTasks.message(c,"仅在交易日 14:00 至 14:10 前可以尝试出刊。");return;}
+        if(!window(now())){BriefTasks.message(c,"常规出刊时段为交易日 14:00 至 14:10，错过后可在当天手动补选。");return;}
         if(BriefTasks.scanning())return;
         try{
             c.startForegroundService(new Intent(c,BriefService.class).putExtra("manual",manual));
         }catch(RuntimeException restricted){
             fallback(c);
+        }
+    }
+    // Explicit gesture only. Never turn a late alarm or retry into a new selection.
+    static void launchSupplement(Context c){
+        LocalDateTime t=now();
+        if(!supplementWindow(t)){
+            BriefTasks.message(c,"仅在交易日 14:10 后至当天结束前可以补选。");
+            return;
+        }
+        if(BriefTasks.scanning())return;
+        try{
+            c.startForegroundService(new Intent(c,BriefService.class)
+                    .putExtra("supplementDate",t.toLocalDate().toString()));
+        }catch(RuntimeException restricted){
+            BriefTasks.message(c,"系统未允许启动补选，请回到应用内重试。");
         }
     }
     static void fallback(Context c){
