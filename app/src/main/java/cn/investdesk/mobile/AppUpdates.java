@@ -85,7 +85,8 @@ final class AppUpdates {
         if (!automatic) progress("正在检查更新…");
         worker.execute(() -> {
             try {
-                UpdateRelease release = UpdateRelease.latest(installed.versionName);
+                UpdateRelease release = UpdateRelease.latest(installed.versionName, code(installed),
+                        activity.getString(R.string.update_storage_base));
                 finish(() -> {
                     if (release != null || !silent) showResult(release, null);
                 });
@@ -129,12 +130,13 @@ final class AppUpdates {
         AlertDialog.Builder builder = new AlertDialog.Builder(activity).setView(options);
         String current = "当前版本 " + installed.versionName;
         if (release == null) {
-            builder.setTitle("暂无新版本").setMessage(current + " · 已检查 GitHub 正式版")
+            builder.setTitle("暂无新版本").setMessage(current + " · 已检查更新")
                 .setPositiveButton("完成", null);
         } else {
             long saved = partial(release).length();
             builder.setTitle("发现新版本 " + release.version)
-                .setMessage(current + " · 安装包 " + mb(release.size) + " MB\n"
+                .setMessage(current + " · " + (release.fromStorage() ? "自建更新源" : "GitHub")
+                    + " · " + mb(release.size) + " MB\n"
                     + (saved > 0 ? "已缓存 " + mb(saved) + " MB。\n" : "")
                     + "应用内下载会核对文件和签名，再由系统确认安装。请勿卸载旧版。")
                 .setNeutralButton("浏览器下载", (d,w) -> openBrowser(release.url))
@@ -196,7 +198,8 @@ final class AppUpdates {
         status.received = Math.min(temp.length(), release.size);
         bar.setProgress(status.percent());
         percentLabel.setText(status.percent() + "%");
-        stageLabel.setText("正在连接 GitHub");
+        String connectingSource = release.fromStorage() ? "正在连接自建更新源" : "正在连接 GitHub";
+        stageLabel.setText(connectingSource);
         bytesLabel.setText(status.volume());
         AlertDialog progressDialog = new AlertDialog.Builder(activity).setTitle("更新至 " + release.version)
             .setView(view).setCancelable(false)
@@ -220,7 +223,7 @@ final class AppUpdates {
                         String message = received == release.size ? "正在校验文件完整性"
                             : attempt == 4 ? "重新完整下载" : attempt == 3 ? "正在重试下载"
                             : attempt == 2 ? "使用 GitHub 备用地址"
-                            : connecting ? "正在连接 GitHub" : "正在下载";
+                            : connecting ? connectingSource : "正在下载";
                         String volume = status.volume();
                         activity.runOnUiThread(() -> {
                             if (closed || pausedDownload || dialog != progressDialog) return;
@@ -238,7 +241,7 @@ final class AppUpdates {
                         stageLabel.setText("正在校验版本和签名");
                         progressDialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(false);
                     });
-                    verify(temp, release.version);
+                    verify(temp, release);
                 }
                 finish(() -> {
                     if (pausedDownload) reportPause();
@@ -292,16 +295,18 @@ final class AppUpdates {
     }
 
     @SuppressWarnings("deprecation")
-    private void verify(File file, String version) throws IOException {
+    private static long code(PackageInfo info) {
+        return Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
+    }
+
+    @SuppressWarnings("deprecation")
+    private void verify(File file, UpdateRelease release) throws IOException {
         // Older Android archive parsers only collect certificates when GET_SIGNATURES
         // is also set. Still require and compare the current signers on API 28+.
         PackageInfo apk = packages.getPackageArchiveInfo(file.getPath(), signatureFlags() | PackageManager.GET_SIGNATURES);
         if (apk == null) throw new PackageError("系统无法解析安装包。");
-        if (!installed.packageName.equals(apk.packageName)) throw new PackageError("安装包的应用标识与投研台不一致。");
-        if (!version.equals(apk.versionName)) throw new PackageError("安装包版本与发布版本不符。");
-        if (Build.VERSION.SDK_INT >= 28 ? apk.getLongVersionCode() <= installed.getLongVersionCode()
-                                        : apk.versionCode <= installed.versionCode)
-            throw new PackageError("安装包的版本号未高于当前版本。");
+        UpdateStatus.verifyTarget(release, installed.packageName, code(installed),
+                apk.packageName, apk.versionName, code(apk));
         Signature[] local = signers(installed), remote = signers(apk);
         if (local == null || local.length == 0) throw new PackageError("无法读取已安装应用的签名。");
         if (remote == null || remote.length == 0) throw new PackageError("无法读取新版安装包的签名。");

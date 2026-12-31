@@ -50,9 +50,8 @@ public final class BriefNews {
         return id;
     }
     private static String title(JSONObject row) throws Exception {
-        require(row.opt("title") instanceof String);
-        String text=row.getString("title").trim();
-        require(!text.isEmpty() && text.length()<=512 && !text.matches("(?s).*\\p{Cntrl}.*"));
+        String text=BriefDisclosure.titleText(row.opt("title"));
+        require(!text.isEmpty());
         return text;
     }
     private static LocalDateTime time(JSONObject o,String key) throws Exception {
@@ -273,7 +272,8 @@ public final class BriefNews {
         for(JSONObject r:b.releases) if (associated(r.optString("title"),id,name,industry)) items.add(r);
         items.sort(Comparator.comparing((JSONObject e)->e.optString("received")).thenComparing(e -> e.optString("url")));
         JSONArray sources=new JSONArray();
-        Set<String> urls=new HashSet<>(), titles=new HashSet<>();
+        Map<String,JSONObject> byUrl=new HashMap<>();
+        Set<String> titles=new HashSet<>();
         boolean veto=false, manual=false, unclear=false;
         int positive=0, negative=0, bulletin=0;
         for(JSONObject e:items) {
@@ -285,8 +285,16 @@ public final class BriefNews {
             if (!rss && BAD.matcher(t).find()) veto=true;
             if (!rss && NEEDS_TEXT.matcher(t).find()) unclear=true;
             if (!rss && caution) negative=-5;
+            JSONObject previous=byUrl.putIfAbsent(url,e);
+            if (previous!=null) {
+                // Keep decimal points and signs when checking the same link.
+                // Continue scanning so an explicit major-risk veto takes priority.
+                if (!previous.optString("title").trim().equals(t.trim())
+                        || !previous.optString("published").equals(e.optString("published"))) unclear=true;
+                continue;
+            }
             String key=t.replaceAll("[\\s\\p{P}]+","");
-            if (!urls.add(url) || !titles.add(key)) continue;
+            if (!titles.add(key)) continue;
             if (sources.length()>=128) return unavailable;
             sources.put(e);
             if (rss) {

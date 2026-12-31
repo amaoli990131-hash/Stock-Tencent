@@ -49,6 +49,29 @@ async function openPage(t,width){
   await page.locator('.jb-entry').waitFor();
   return {page,state,errors,click,text,back,check};
 }
+test('内参 · 只展示核实通过的股票，全部缺失时显示数据不足',options,async t=>{
+  const {page,state,click,text,check}=await openPage(t,360);
+  state.issues=[{...issue,delayed:true,eligible:1,excluded:1,missing:0,vetoed:0,picks:[pick],
+    reason:'通过筛选 1 只，入选 1 只。关键公告无法核实 1 只。'}];
+  await click('briefOpen');
+  await page.evaluate(()=>window.refreshBrief());
+  await page.locator('.jb-name').waitFor();
+  assert.match(await text(),/延迟出刊 · 入选 1 只/);
+  assert.match(await text(),/另有 1 只因公告未核实被剔除/);
+  assert.equal(await page.locator('.jb-picks').count(),0);
+  await check('verified-one');
+  await click('brief:audit');
+  assert.match(await text(),/公告未核实\s*1 只/);
+  assert.doesNotMatch(await text(),/示例光学/);
+  state.issues=[{...state.issues[0],status:'insufficient',unchecked:2,eligible:0,excluded:2,picks:[],
+    reason:'关键公告均无法核实，暂停推荐。'}];
+  await page.evaluate(()=>window.refreshBrief());
+  assert.match(await text(),/数据不足/);
+  assert.match(await text(),/剔除 2 只/);
+  assert.equal(await page.locator('.jb-name,.jb-track,.jb-picks,.jb-stats,.jb-source').count(),0);
+  assert.doesNotMatch(await text(),/示例智造|示例光学|今日无股票达标/);
+  await check('unverified-all');
+});
 test('内参 · WebView 窄屏、往期、导航、备份与模拟隔离',options,async t=>{
   const {page,state,errors,click,text,back,check}=await openPage(t,320);
   await check('home');
@@ -57,7 +80,7 @@ test('内参 · WebView 窄屏、往期、导航、备份与模拟隔离',option
   await check('today');
   const value=await text();
   assert.ok(value.indexOf('为什么入选')<value.indexOf('主要风险')&&value.indexOf('主要风险')<value.indexOf('交易日价格区间'));
-  assert.match(value,/14:09:01/);assert.match(value,/14:08:25/);assert.match(value,/剔除 1 只/);
+  assert.match(value,/14:09:01/);assert.match(value,/14:08:25/);assert.match(value,/另有 1 只因公告未核实被剔除/);
   assert.match(value,/引自国家统计局网站 www.stats.gov.cn/);
   await click('brief:audit');assert.match(await text(),/74\.46/);
   assert.match(await text(),/2026-12-30 13:41:22/);

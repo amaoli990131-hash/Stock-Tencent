@@ -24,6 +24,10 @@ public final class UpdateReleaseTest {
     private static final String CDN = "https://release-assets.githubusercontent.com/assets/abc?test=1";
     private static final String APK = "abcdefghij";
     private static final String SHA = "72399361da6a7754fec986dca5b7cbaf1c810a28ded4abaf56b2106d06cb78b0";
+    private static final String PACKAGE = "cn.investdesk.mobile";
+    private static final String STORAGE = "https://storage.example.invalid:9443/storage/v1/object/public/investdesk-updates";
+    private static final String MANIFEST = "{\"packageName\":\"" + PACKAGE + "\",\"version\":\"1.2.0\","
+            + "\"versionCode\":8,\"size\":10,\"sha256\":\"" + SHA + "\",\"url\":\"https://other.invalid/?token=SECRET\"}";
     private static final String METADATA = "{\"tag_name\":\"v1.2.0\",\"body\":\"投研台\",\"draft\":false,\"prerelease\":false,"
         + "\"assets\":[{\"id\":12345678901,\"name\":\"InvestDesk-1.2.0.apk\",\"state\":\"uploaded\","
         + "\"size\":10,\"digest\":\"sha256:" + SHA + "\"}]}";
@@ -293,6 +297,91 @@ public final class UpdateReleaseTest {
         check(calls == 1 && file.length() == 0, "retried or retained a fresh corrupt file");
     }
 
+    private static void storage(File file) throws Exception {
+        String manifest = STORAGE + "/latest.json";
+        String apk = STORAGE + "/InvestDesk-1.2.0.apk";
+        serve(c -> { c.expect(manifest); c.reply(200, MANIFEST); });
+        UpdateRelease primary = UpdateRelease.latest("1.1.1", 7, STORAGE);
+        check(primary.fromStorage() && primary.versionCode == 8 && primary.url.equals(apk)
+                && primary.digest.equals("sha256:" + SHA) && primary.size == 10, "storage metadata");
+        check(UpdateRelease.latest("1.2.0", 8, STORAGE) == null && calls == 2, "up-to-date manifest");
+        for (String base : new String[]{"", "http" + STORAGE.substring(5), STORAGE + "?token=SECRET", STORAGE + "#fragment",
+                STORAGE.replace("https://","https://user:SECRET@"), STORAGE.replace("9443","65536"),
+                STORAGE.replace("/storage","/other/../storage"), STORAGE + "/other"}) {
+            serve(c -> { c.expect(API + "/latest"); c.reply(200, METADATA); });
+            check(!UpdateRelease.latest("1.1.1",7,base).fromStorage() && calls == 1,"untrusted base contacted");
+        }
+        for (String content : new String[]{"", "{}", MANIFEST.replace(PACKAGE,"example.app"),
+                MANIFEST.replace("1.2.0","1.1.0"), MANIFEST.replace("1.2.0","1.2.0/../a"),
+                MANIFEST.replace(":8,",":7,"), MANIFEST.replace(":8,",":8.5,"),
+                MANIFEST.replace(":10,",":0,"), MANIFEST.replace(":10,",":134217729,"),
+                MANIFEST.replace(":10,",":\"10\","),MANIFEST.replace(SHA,"not-a-digest")}) {
+            serve(c -> {
+                if (calls == 1) { c.expect(manifest); c.reply(200,content); }
+                else { c.expect(API + "/latest"); c.reply(200,METADATA); }
+            });
+            check(!UpdateRelease.latest("1.1.1",7,STORAGE).fromStorage() && calls == 2,"invalid metadata fallback");
+        }
+        serve(c -> {
+            if (calls == 1) { c.expect(manifest); c.redirect(STORAGE + "/secret?token=SECRET"); }
+            else { c.expect(API + "/latest"); c.reply(200,METADATA); }
+        });
+        check(!UpdateRelease.latest("1.1.1",7,STORAGE).fromStorage() && calls == 2,"reject storage redirect");
+        serve(c -> {
+            if (calls == 1) { c.expect(manifest); throw new SocketTimeoutException("SECRET"); }
+            c.expect(API + "/latest"); c.reply(200,METADATA);
+        });
+        check(!UpdateRelease.latest("1.1.1",7,STORAGE).fromStorage() && calls == 2,"unreachable storage fallback");
+
+        UpdateStatus.verifyTarget(primary, PACKAGE, 7, PACKAGE,"1.2.0",8);
+        for (int i=0;i<4;i++) {
+            try {
+                UpdateStatus.verifyTarget(primary, PACKAGE, 7, i==0?"other.app":PACKAGE,
+                    i==1?"1.3.0":"1.2.0", i==2?7:i==3?9:8);
+                throw new AssertionError("wrong target metadata " + i);
+            } catch (UpdateStatus.PackageError expected) { /* rejected */ }
+        }
+        Files.deleteIfExists(file.toPath());
+        serve(c -> { c.expect(apk); c.reply(200,APK); });
+        primary.download(file, NOOP);
+        verifyFile(file);
+        check(calls == 1, "storage-only download");
+        Files.deleteIfExists(file.toPath());
+        serve(c -> {
+            if (calls == 1) { c.expect(apk); c.reply(200,APK.substring(0,4)); c.length=APK.length(); }
+            else { c.expect(DIRECT); c.expectResume(); c.partial("bytes 4-9/10"); }
+        });
+        primary.download(file, NOOP);
+        verifyFile(file);
+        check(calls == 2, "resume across origins");
+        Files.deleteIfExists(file.toPath());
+        serve(c -> {
+            if (calls == 1) { c.expect(apk); c.redirect("https://other.invalid/?token=SECRET"); }
+            else { c.expect(DIRECT); c.reply(200,APK); }
+        });
+        primary.download(file, NOOP);
+        verifyFile(file);
+        check(calls == 2,"reject APK redirect without using its location");
+        Files.deleteIfExists(file.toPath());
+        serve(c -> {
+            if (calls == 1) { c.expect(apk); c.reply(404,""); }
+            else { c.expect(DIRECT); c.reply(200,"abcdefghix"); }
+        });
+        IOException mismatch = expectFailure(primary, file, "fallback accepted a different digest");
+        check(calls == 2 && file.length() == 0 && mismatch instanceof UpdateRelease.InvalidDownload,
+                "reject mismatched GitHub fallback");
+        serve(c -> { c.expect(apk); c.reply(200,APK); });
+        try {
+            primary.download(file, (attempt,received) -> { if (received>0) throw new InterruptedIOException(); });
+            throw new AssertionError("storage pause ignored");
+        } catch (InterruptedIOException expected) { check(calls == 1, "no fallback after pause"); }
+        UpdateStatus status = new UpdateStatus("1.1.1","1.2.0",10);
+        IOException privateAddress = new IOException(STORAGE+"?token=SECRET");
+        String details = status.reason(privateAddress)+status.details(privateAddress,36);
+        check(!details.contains("storage.example") && !details.contains("SECRET"), "redact private host and token");
+        System.out.println("Storage endpoint, metadata, fallback, integrity, pause and package checks passed.");
+    }
+
     public static void main(String[] args) throws Exception {
         URL.setURLStreamHandlerFactory(protocol -> !protocol.startsWith("http") ? null : new URLStreamHandler() {
             @Override protected URLConnection openConnection(URL u) {
@@ -309,6 +398,7 @@ public final class UpdateReleaseTest {
             corruptCache(release, file);
             clientErrors(release, file);
             rejectInvalid(release, file);
+            storage(file);
             System.out.println("Update release checks passed.");
         } finally {
             Files.deleteIfExists(file.toPath());

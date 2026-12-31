@@ -1,4 +1,10 @@
 apply plugin: 'com.android.application'
+// A public download URL only. Upload credentials must never enter an APK.
+def updateConfig = rootProject.file('.local/update-storage.txt')
+def storageBase = updateConfig.isFile() ? updateConfig.getText('UTF-8').trim() : ''
+if (storageBase && !(storageBase ==~ /https:\/\/[a-zA-Z0-9.-]+(:[0-9]{1,5})?\/storage\/v1\/object\/public\/investdesk-updates/)) {
+    throw new GradleException("Invalid public update bucket URL")
+}
 android {
     namespace 'cn.investdesk.mobile'
     compileSdk 36
@@ -9,8 +15,9 @@ android {
         applicationId 'cn.investdesk.mobile'
         minSdk 26
         targetSdk 36
-        versionCode 8
-        versionName '1.4.0'
+        versionCode 9
+        versionName '1.4.1'
+        resValue 'string', 'update_storage_base', storageBase
         resourceConfigurations += ['zh']
     }
     compileOptions {

@@ -345,12 +345,19 @@ public final class BriefEngine {
             JSONObject q = new JSONObject().put("id", id).put("name", "示例智造").put("time","20261230140025")
                     .put("price", 17.65).put("prev", h.close[119]).put("pe", 22).put("amount", 1.2e9).put("pct", 2.98);
             JSONObject f = new JSONObject().put("rev", 42).put("profit", 58).put("roe", 16).put("flowTTM", 2e8);
-            JSONObject market = new JSONObject().put("received",1).put("total",1).put("quotes",new JSONArray().put(q));
-            JSONObject demo = select(Collections.singleton(id), market, new JSONObject().put(id, f),
-                    Collections.singletonMap(id, h), day.atTime(14, 0, 30), (code, name, date) -> new JSONObject()
+            // Exercise the same per-stock check as a live run, without using a real ticker.
+            String incomplete = "demo0002";
+            JSONObject other = new JSONObject(q.toString()).put("id",incomplete).put("name","待核样本");
+            JSONObject market = new JSONObject().put("received",2).put("total",2)
+                    .put("quotes",new JSONArray().put(q).put(other));
+            Map<String,BriefHistory> history = new HashMap<>();
+            history.put(id,h);
+            history.put(incomplete,h);
+            JSONObject demo = select(history.keySet(), market, new JSONObject().put(id,f).put(incomplete,f),
+                    history, day.atTime(14, 0, 30), (code, name, date) -> !id.equals(code) ? null : new JSONObject()
                             .put("verified",true).put("veto",false).put("delta", 3).put("sources",new JSONArray())
                             .put("reason","虚构公告显示公司签订了新订单。").put("risk","订单交付进度仍需跟踪。"));
-            return demo.put("reason","虚构样本，仅演示筛选规则，不计入历史记录。").put("demo", true);
+            return demo.put("reason","2 只虚构股票通过初筛，1 只因关键公告无法核实被剔除，另 1 只入选。").put("demo", true);
         } catch (Exception impossible) { throw new IllegalStateException("无法生成内参示例", impossible); }
     }
 }

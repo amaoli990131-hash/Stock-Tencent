@@ -15,21 +15,25 @@ import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.net.HttpURLConnection;
+import java.net.URI;
 import java.net.URL;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Locale;
 import javax.net.ssl.SSLException;
 
-/** Only stable GitHub releases of this project, with an exact versioned asset name. */
+/** Only this project's fixed public storage bucket and stable GitHub releases. */
 final class UpdateRelease {
     private static final String REPO = "amaoli990131-hash/Stock-Tencent";
     static final String RELEASES = "https://github.com/" + REPO + "/releases";
     private static final String API = "https://api.github.com/repos/" + REPO + "/releases";
     private static final int MAX_APK = 128 * 1024 * 1024;
+    private static final String BUCKET = "/storage/v1/object/public/investdesk-updates";
+    private static final String PACKAGE = "cn.investdesk.mobile";
     final String version, url, digest;
-    private final String apiAsset;
-    final long size;
+    private final String alternate;
+    final long size, versionCode;
+    boolean fromStorage() { return versionCode > 0; }
 
     interface Progress {
         void update(int attempt, long received) throws InterruptedIOException;
@@ -84,7 +88,8 @@ final class UpdateRelease {
         if (e instanceof StorageError) return "无法读写安装包缓存";
         if (e instanceof HttpError) {
             int status = ((HttpError)e).code;
-            return status >= 100 && status < 600 ? "GitHub 返回 HTTP " + status : "GitHub 响应无效";
+            String source = ((HttpError)e).host == null ? "更新服务" : "GitHub";
+            return status >= 100 && status < 600 ? source + " 返回 HTTP " + status : source + "响应无效";
         }
         if (e instanceof InvalidDownload) {
             if ("Wrong APK digest".equals(e.getMessage())) return "安装包 SHA-256 校验失败";
@@ -101,9 +106,9 @@ final class UpdateRelease {
             return "更新数据不符合预期";
         }
         if (e instanceof SocketTimeoutException) return "连接超时";
-        if (e instanceof UnknownHostException) return "无法解析 GitHub 地址";
+        if (e instanceof UnknownHostException) return "无法解析更新地址";
         if (e instanceof SSLException) return "无法建立安全连接";
-        if (e instanceof ConnectException) return "无法连接 GitHub";
+        if (e instanceof ConnectException) return "无法连接更新服务";
         if (e instanceof SocketException) return "网络连接中断";
         if (e instanceof org.json.JSONException) return "版本信息格式无效";
         if (e instanceof IOException && host(e) != null) return "未收到完整数据";
@@ -112,14 +117,61 @@ final class UpdateRelease {
 
     private UpdateRelease(String version, String url, JSONObject asset) throws Exception {
         this.version = version;
+        versionCode = 0; // GitHub release metadata has no Android build number.
         this.url = url;
         long id = asset.getLong("id");
         if (id <= 0) throw new InvalidDownload("Invalid asset ID");
-        apiAsset = API + "/assets/" + id;
+        alternate = API + "/assets/" + id;
         size = asset.getLong("size");
         digest = asset.getString("digest");
         if (size <= 0 || size > MAX_APK || !digest.matches("sha256:[a-f0-9]{64}"))
             throw new InvalidDownload("Invalid asset metadata");
+    }
+
+    private static long integer(JSONObject info, String key, long limit) throws InvalidDownload {
+        Object value = info.opt(key);
+        if (!(value instanceof Integer || value instanceof Long))
+            throw new InvalidDownload("Invalid asset metadata");
+        long n = ((Number)value).longValue();
+        if (n < 1 || n > limit) throw new InvalidDownload("Invalid asset metadata");
+        return n;
+    }
+
+    private UpdateRelease(String base, JSONObject info) throws Exception {
+        version = info.getString("version");
+        versionCode = integer(info, "versionCode", Integer.MAX_VALUE);
+        size = integer(info, "size", MAX_APK);
+        if (!PACKAGE.equals(info.opt("packageName")) || !(info.opt("version") instanceof String)
+                || !version.matches("[0-9]{1,9}\\.[0-9]{1,9}\\.[0-9]{1,9}")
+                || !(info.opt("sha256") instanceof String) || !info.getString("sha256").matches("[a-f0-9]{64}"))
+            throw new InvalidDownload("Invalid asset metadata");
+        digest = "sha256:" + info.getString("sha256");
+        // Never consume a download URL from the manifest. Both endpoints
+        // must supply identical bytes, even when resuming across origins.
+        String name = "InvestDesk-" + version + ".apk";
+        url = base + "/" + name;
+        alternate = RELEASES + "/download/v" + version + "/" + name;
+    }
+
+    static UpdateRelease latest(String current, long installedCode, String base) throws Exception {
+        if (base != null && !base.isEmpty()) {
+            try {
+                URI u = URI.create(base);
+                int port = u.getPort();
+                if (u.getHost() == null || port == 0 || port > 65535 ||
+                        !base.equals("https://" + u.getHost() + (port < 0 ? "" : ":" + port) + BUCKET))
+                    throw new InvalidDownload("Unexpected download source");
+                String body = readOnce(base + "/latest.json", true);
+                if (body != null) {
+                    UpdateRelease release = new UpdateRelease(base, new JSONObject(body));
+                    if (release.versionCode > installedCode && newer(release.version, current)) return release;
+                    if (release.versionCode == installedCode && release.version.equals(current)) return null;
+                }
+            } catch (IOException | IllegalArgumentException | org.json.JSONException unavailable) {
+                checkInterrupted(); // Never convert cancellation into a second request.
+            }
+        }
+        return latest(current);
     }
 
     static boolean newer(String candidate, String current) {
@@ -180,19 +232,19 @@ final class UpdateRelease {
         return !(e instanceof InterruptedIOException) || e instanceof SocketTimeoutException;
     }
 
-    private static HttpURLConnection open(String address, boolean binary, long offset) throws IOException {
+    private static HttpURLConnection open(String address, boolean binary, long offset, boolean storage) throws IOException {
         URL url = new URL(address);
         for (int i = 0; i < 5; i++) {
             checkInterrupted();
-            String host = url.getHost();
+            String host = storage ? null : url.getHost();
             if (!"https".equals(url.getProtocol()) || url.getUserInfo() != null ||
-                (url.getPort() != -1 && url.getPort() != 443) || !trusted(host))
+                (!storage && ((url.getPort() != -1 && url.getPort() != 443) || !trusted(host))))
                 throw new InvalidDownload("Unexpected download source");
             HttpURLConnection c;
             try { c = (HttpURLConnection) url.openConnection(); }
             catch (IOException e) { throw at(e, host); }
-            c.setConnectTimeout(binary ? 15000 : 10000);
-            c.setReadTimeout(binary ? 45000 : 15000);
+            c.setConnectTimeout(storage ? 5000 : binary ? 15000 : 10000);
+            c.setReadTimeout(binary ? 45000 : storage ? 7000 : 15000);
             c.setUseCaches(false);
             c.setInstanceFollowRedirects(false);
             c.setRequestProperty("User-Agent", "InvestDesk-Android");
@@ -204,6 +256,9 @@ final class UpdateRelease {
             try {
                 int status = c.getResponseCode();
                 if (status == 200 || (binary ? status == 206 : status == 404)) return c;
+                // Public storage addresses are composed from a build-time base and a
+                // fixed filename. Do not follow redirects, even to another HTTPS host.
+                if (storage) throw new HttpError(status, null);
                 String next = c.getHeaderField("Location");
                 if ((status != 301 && status != 302 && status != 303 && status != 307 && status != 308)
                         || next == null) throw new HttpError(status, host);
@@ -219,19 +274,19 @@ final class UpdateRelease {
     }
 
     private static String read(String url) throws IOException {
-        try { return readOnce(url); }
+        try { return readOnce(url, false); }
         catch (IOException e) {
             if (!transientFailure(e)) throw e;
             backoff(1);
-            return readOnce(url);
+            return readOnce(url, false);
         }
     }
 
-    private static String readOnce(String url) throws IOException {
-        HttpURLConnection c = open(url, false, 0);
+    private static String readOnce(String url, boolean storage) throws IOException {
+        HttpURLConnection c = open(url, false, 0, storage);
         try {
             if (c.getResponseCode() == 404) return null;
-            final int maxBytes = 1024 * 1024;
+            final int maxBytes = storage ? 16 * 1024 : 1024 * 1024;
             long size = c.getContentLengthLong();
             if (size > maxBytes) throw new InvalidDownload("Oversized metadata");
             long start = System.nanoTime();
@@ -249,7 +304,7 @@ final class UpdateRelease {
             if (size >= 0 && out.size() != size) throw new IOException("Incomplete metadata");
             return out.toString("UTF-8");
         } catch (IOException e) {
-            throw at(e, c.getURL().getHost());
+            throw at(e, storage ? null : c.getURL().getHost());
         } finally { c.disconnect(); }
     }
 
@@ -274,7 +329,7 @@ final class UpdateRelease {
             progress.update(attempt, offset);
             try {
                 if (offset == size) verify(file, true);
-                else fetch(attempt == 2 ? apiAsset : url, file, offset, attempt, progress);
+                else fetch(attempt == 2 ? alternate : url, file, offset, attempt, progress);
                 return;
             } catch (IOException e) {
                 checkInterrupted();
@@ -282,12 +337,14 @@ final class UpdateRelease {
                 if (e instanceof BadPrefix || (code == 416 && offset > 0)) {
                     discard(file);
                     progress.update(4, 0);
-                    fetch(apiAsset, file, 0, 4, progress);
+                    fetch(fromStorage() ? url : alternate, file, 0, 4, progress);
                     return;
                 }
                 // A direct link may fail while the independent asset endpoint works.
                 // Do not repeat a rejected client request or hammer a rate limit.
-                boolean alternative = attempt == 1 && code >= 400 && code < 500 && code != 429 && code != 416;
+                boolean alternative = attempt == 1 && (fromStorage()
+                    ? !(e instanceof StorageError || (e instanceof InterruptedIOException && !(e instanceof SocketTimeoutException)))
+                    : code >= 400 && code < 500 && code != 429 && code != 416);
                 if (attempt == 3 || !(alternative || transientFailure(e))) throw e;
                 backoff(attempt);
             }
@@ -304,7 +361,8 @@ final class UpdateRelease {
     }
 
     private void fetch(String address, File file, long offset, int attempt, Progress progress) throws IOException {
-        HttpURLConnection c = open(address, true, offset);
+        boolean storage = fromStorage() && url.equals(address);
+        HttpURLConnection c = open(address, true, offset, storage);
         try {
             boolean partial = c.getResponseCode() == 206;
             boolean resume = partial && offset > 0;
@@ -347,7 +405,7 @@ final class UpdateRelease {
             if (offset != size) throw new IOException("Incomplete APK");
             verify(file, resume);
         } catch (IOException e) {
-            throw at(e, c.getURL().getHost());
+            throw at(e, storage ? null : c.getURL().getHost());
         } finally { c.disconnect(); }
     }
 

@@ -281,8 +281,8 @@
     return {until:to, a};
   }
 
-  async function prepareOnce(ids, target, report) {
-    ready = null;
+  async function prepareOnce(ids, target, report, screening) {
+    if(!screening)ready = null;
     const stamp = day(target);
     if (!Number.isInteger(stamp) || !Array.isArray(ids) || !ids.length ||
         ids.some(id => typeof id !== 'string' || !ticker.test(id))) throw new Error('无效行情日期或股票代码');
@@ -371,16 +371,28 @@
       }
       if (consecutiveFailures >= 4) break;
     }
-    if (complete!==wanted.size) throw new Error('日线未补齐，已保存 ' + complete + ' / ' + wanted.size + '，重试将只补缺失部分。');
-    ready = {stamp, wanted, target};
+    if (complete!==wanted.size && (!screening || complete*100<wanted.size*99))
+      throw new Error('日线未补齐，已保存 ' + complete + ' / ' + wanted.size + '，重试将只补缺失部分。');
+    // Snapshot only validated records. Another tab may request a different
+    // universe or date while the financial data for this run is still loading.
+    const bars=new Map();
+    for(const id of wanted){
+      const record=history.get(id);
+      if(record && record.until>=to && record.until<=stamp)bars.set(id,record.a);
+    }
+    const snapshot={stamp,bars,target};
+    if(!screening)ready=snapshot;
+    return (quotes,closesOnly=false)=>materializeSnapshot(snapshot,quotes,closesOnly);
   }
 
-  function prepare(ids, targetDate, onProgress) {
+  function enqueue(ids, targetDate, onProgress, screening) {
     const report = typeof onProgress === 'function' ? onProgress : () => {};
-    const task = pending.then(() => prepareOnce(ids, targetDate, report));
+    const task = pending.then(() => prepareOnce(ids, targetDate, report, screening));
     pending = task.catch(() => {});
     return task;
   }
+  const prepare=(ids,date,report)=>enqueue(ids,date,report,false);
+  const forScreen=(ids,date,report)=>enqueue(ids,date,report,true);
   // Find the last session strictly before a calendar boundary, including
   // weekends and suspensions. A newly listed stock may have no such close.
   function periodReturn(a,end,boundary,factor,price) {
@@ -418,23 +430,25 @@
   }
   function current(quotes, closesOnly=false) {
     if (!ready) throw new Error('日线尚未准备完成');
-    const {stamp, wanted, target} = ready;
+    return materializeSnapshot(ready,quotes,closesOnly);
+  }
+  function materializeSnapshot({stamp,bars,target}, quotes, closesOnly) {
     const token = target.replace(/-/g, '');
     const periods = closesOnly ? {month:day(target.slice(0,7)+'-01'),year:day(target.slice(0,4)+'-01-01')} : null;
     const snapshot = new Map();
     for (const q of Array.isArray(quotes) ? quotes : []) {
-      if (!q || !wanted.has(q.id) || typeof q.time !== 'string' || q.time.slice(0, 8) !== token
+      if (!q || !bars.has(q.id) || typeof q.time !== 'string' || q.time.slice(0, 8) !== token
           || !/^\d{14}$/.test(q.time) || !valid(q.open, q.price, q.high, q.low, q.volume)
           || !positive(q.prev)) continue;
       if (!snapshot.has(q.id) || snapshot.get(q.id).time < q.time) snapshot.set(q.id, q);
     }
     const result = {};
     for (const [id, q] of snapshot) {
-      const a = history.get(id).a, ref = q.prev;
+      const a = bars.get(id), ref = q.prev;
       const today = [target, q.open, q.price, q.high, q.low, q.volume];
       Object.defineProperty(result, id, {enumerable:true, get:() => materialize(a, stamp, today, ref, periods)});
     }
     return result;
   }
-  root.Series = Object.freeze({prepare, current, warm, saveClose});
+  root.Series = Object.freeze({prepare,forScreen,current,warm,saveClose});
 })(typeof globalThis === 'undefined' ? window : globalThis);

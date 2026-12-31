@@ -21,6 +21,7 @@ const funds={sh510300:'沪深300ETF',sh510050:'上证50ETF',sh510500:'中证500E
 
 const pages={home:'首页',beginner:'小白选股',market:'行情',settings:'策略',watch:'自选',diary:'复盘'};
 const icons={
+  book:'M12 6C9 4 6 4 2 5V19C6 18 9 18 12 20C15 18 18 18 22 19V5C18 4 15 4 12 6ZM12 6V20',
   beginner:'M12 21V11M12 16C6 16 3 12 3 7C9 7 12 10 12 16ZM12 12C12 6 15 3 21 3C21 9 18 12 12 12ZM6 21H18',
   home:'M3 10 12 3 21 10V20A1 1 0 0 1 20 21H4A1 1 0 0 1 3 20Z M9 16H15',
   market:'M5 4V8M5 16V20M3 8H7V16H3ZM12 2V5M12 13V17M10 5H14V13H10ZM19 7V11M19 19V22M17 11H21V19H17Z',
@@ -198,7 +199,7 @@ function home(){
   <section class="body mainlist">
     ${brief.entry()}
     ${studio.quick()}
-    <div class="meta"><button data-do="rules">${icon('timer',14)}${escape(studio.meta())}</button><button class="subtle" data-do="rules">${icon('info',14)}选股规则</button></div>
+    <div class="meta"><button data-do="rules">${icon('timer',14)}${escape(studio.meta())}</button><div class="metaLinks"><button class="subtle" data-do="st:manual">${icon('book',14)}策略说明书</button><button class="subtle" data-do="rules">${icon('info',14)}选股规则</button></div></div>
     ${s.ok?studio.summary():''}
     ${section}
     <button class="easyEntry" data-do="tab:beginner">${icon('beginner',25)}<span><b>小白选股</b><small>偏激进 · 半年内 · 查看全部达标股</small></span>${icon('next',19)}</button>
@@ -220,15 +221,22 @@ function screenBeginner(s){
   Series.warm();
   (async()=>{
     try{
-      const [f]=await Promise.all([studio.factors(),Series.prepare(source.map(q=>q.id),date,progress)]);
+      const f=await studio.factors();
       if(ticket!==easyJob||source!==rows)return;
       if(!f?.data||!f.date||f.date>date||!Number.isFinite(Date.parse(f.fetched))||
          f.fetched>cnDate()||Date.parse(cnDate())-Date.parse(f.fetched)>7*86400000||
          Object.keys(f.data).length<4800)throw Error('财报覆盖不足或已过期，请联网刷新。');
-      const input=Engine.eligible(source),history=Series.current(input,true);
-      if(!state().ok||input.length<total()*.95||Object.keys(history).length<input.length*.99)
+      const eligible=()=>Engine.eligible(source).filter(q=>Beginner.candidate(q,f.data[q.id]));
+      const initial=eligible();
+      const snapshot=initial.length?await Series.forScreen(initial.map(q=>q.id),date,progress):null;
+      if(ticket!==easyJob||source!==rows)return;
+      const input=Engine.eligible(source),candidates=input.filter(q=>Beginner.candidate(q,f.data[q.id]));
+      const history=snapshot?snapshot(candidates,true):{};
+      const missing=candidates.filter(q=>!history[q.id]);
+      if(!state().ok||input.length<total()*.95||missing.length*100>candidates.length)
         throw Error('最新行情或日线覆盖不足，请刷新行情。');
-      easyResult={...Beginner.screen(input,f,history),date,report:f.date,time:s.time,
+      easyResult={...Beginner.screen(candidates,f,history),date,report:f.date,time:s.time,
+        missing,candidates:candidates.length,
         size:input.length,elapsed:((performance.now()-started)/1000).toFixed(2)};
       if(!easyResult.picks.some(p=>p.board===easyMarket))easyMarket='';
       if(easyResult.count)loadEasyFlows(easyResult);
@@ -332,14 +340,18 @@ function beginner(){
   screenBeginner(s);
   const r=easyResult;
   const retry=listButton('easyRetry','重新筛选');
+  const gap=r?.missing?.length||0;
+  const insufficient=r?r.candidates-r.covered-gap:0;
   const content=s.issue?empty('暂时无法筛选',escape(s.issue),retry):
     !s.ok?empty('正在扫描沪深 A 股','等全市场报价就绪后自动筛选。'):
     easyError?empty('本轮未完成',escape(easyError),retry):
     !r?`<div class="loading"><i></i><b id="easyProgress">${escape(easyStatus)}</b><p>正在筛选全市场，请保持页面打开。</p></div>`:
     `<div class="easySummary"><b>${r.count} 只达标</b><span>${r.size.toLocaleString('en-US')} 只有效 · 筛选 ${r.elapsed} 秒</span></div>
     <p class="caption">行情 ${stamp(r.time)} · 财报 ${escape(r.report)}</p>
+    ${gap?`<div class="easyGap"><span>${gap} 只候选股日线或价量缺失，本轮已跳过（${r.missing.slice(0,3).map(q=>escape(q.name)+' '+q.id.slice(2)).join('、')}${gap>3?'等':''}）。</span>${listButton('easyRetry','重试缺失项','subtle')}</div>`:''}
+    ${insufficient?`<p class="caption">${insufficient} 只候选股历史价格不足 121 个点，未参与趋势筛选。</p>`:''}
     ${r.picks.length?`<div id="flowSummary" aria-live="polite">${flowSummary(r)}</div>
-      ${easyControls(r)}<div id="easyList">${easyCards(r)}</div>`:empty('暂无符合条件的股票','本轮没有股票同时满足增长、趋势和风险条件。')}
+      ${easyControls(r)}<div id="easyList">${easyCards(r)}</div>`:empty(gap?'已核对的股票暂无达标':'暂无符合条件的股票',gap?'仍有部分候选股缺少数据，补齐后结果可能变化。':'本轮没有股票同时满足增长、趋势和风险条件。')}
     <div class="easyReview">若从 ${r.date} 开始观察，半年截止日为 ${Beginner.horizon(r.date)}。在个股页点“记持仓”填写实际买入日，可在自选中查看到期日。应用不会自动卖出。</div>`;
   return `<header class="easyHeader"><div class="top">${icon('beginner',25)}<b>小白选股</b><div class="push"></div>
     <button class="checkUpdate" data-do="easyRules">怎么选的</button>${tool('refresh','refresh','刷新行情')}</div>
@@ -353,6 +365,7 @@ function easyRules(){
     <p>股票名称旁是板块，代码旁是所属行业。本月、本年涨幅分别相对上月末、上年末最后一个交易日的前复权收盘价计算。连涨天数从最新报价往前数，平盘或下跌时归零。盘中数据会变化。</p>
     <p>主力净流入取东方财富同一交易日的累计金额，正数为净流入，负数为净流出，单位为人民币。缺少数据时显示“—”，不影响入选。可按单项指标从高到低排序，缺失值排在最后。</p>
     <h3>先看生意，再看股价</h3>
+    <p>先查财报和当日行情，再为通过初筛的股票补日线。候选股日线和价量覆盖至少 99% 才展示结果，缺失的股票单独提示，可重试补齐。</p>
     <p>剔除 ST、退市标记、上市初期标记和资料不足的股票。当日成交额至少 1 亿元，涨幅低于 9.5%，市盈率大于 0 且不超过 80 倍。</p>
     <p>营收同比增长至少 10%，净利润同比增长至少 15%，净资产收益率和近四季经营现金流都为正。核对下一份财报是否仍在增长。</p>
     <p>现价高于 20 日均价，20 日均价高于 60 日均价。近 60 日涨幅大于 0 且不超过 80%，近 20 日涨幅不超过 30%。</p>
@@ -552,6 +565,7 @@ function confirmRemoval(act){
   sheet('remove','确认删除这条记录？',`<p>删除后无法恢复。</p><div class="spread">${listButton('close','取消','secondary')}${listButton(act,'确认删除','danger')}</div>`);
 }
 function goBack(){
+  if(modal==='studio'&&studio.back())return true;
   if(modal){close();return true}
   if(active){active='';render();window.scrollTo(0,lastY);if(returnSearch)search();returnSearch=false;return true}
   if(tab==='brief'&&brief.back())return true;
@@ -634,7 +648,8 @@ function resume(){
   if(!active&&tab!=='watch'){
     if(!busy&&(tab==='home'||tab==='market'||tab==='beginner')){
       const s=state();
-      if((auto&&now-lastTry>=(live?60000:900000))||(!lastTry))scan();
+      const preparing=tab==='beginner'&&easySource===rows&&!easyResult&&!easyError;
+      if((auto&&!preparing&&now-lastTry>=(live?60000:900000))||(!lastTry))scan();
       else if(!s.ok||s.state!=='live')render();
     }
   }

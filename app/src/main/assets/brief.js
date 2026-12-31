@@ -127,8 +127,12 @@ function makeBrief({esc,icon,fmt,pct,cls,cnDate,fetchJSON,sheet,toast,render,vis
       return `<section class="jb-proof">${source}${caption(esc(credit))}
         ${line('发布时间',esc(s.published||'—'))}${line('首次收到',esc(s.received||'—'))}${line('核实时间',esc(s.verified||'—'))}</section>`;
     }).join('');
+    let summary=sources.length+' 条来源';
+    if(x.unchecked>0){
+      summary=p?'另有 '+count(x.unchecked)+' 只因公告未核实被剔除':'公告未核实 · 剔除 '+count(x.unchecked)+' 只';
+    }
     return panel(`<button type="button" class="jb-line jb-audit" data-do="brief:audit" aria-expanded="${expanded}">
-      <b>核查记录</b><small>${x.unchecked>0?'公告未核实 · 剔除 '+count(x.unchecked)+' 只':sources.length+' 条来源'} ${icon('next',16)}</small></button>`+
+      <b>核查记录</b><small>${summary} ${icon('next',16)}</small></button>`+
       (expanded?`<div class="jb-proof">${line('规则版本',esc(x.rule||'—'))}${line('有效报价 / 全市场',count(x.valid)+' / '+count(x.total))}
         ${x.started?line('开始筛选',esc(x.started)+' · '+count(x.attempts)+' 次尝试'):''}
         ${x.quoteRequested?line('行情请求 / 收齐响应',esc(x.quoteRequested)+' / '+esc(x.quoteReceived||'—')):''}

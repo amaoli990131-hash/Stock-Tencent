@@ -9,6 +9,15 @@ final class UpdateStatus {
         PackageError(String reason) { super(reason); }
     }
 
+    static void verifyTarget(UpdateRelease release, String installedPackage, long installedCode,
+                             String apkPackage, String apkVersion, long apkCode) throws PackageError {
+        if (!installedPackage.equals(apkPackage)) throw new PackageError("安装包的应用标识与投研台不一致。");
+        if (!release.version.equals(apkVersion)) throw new PackageError("安装包版本与发布版本不符。");
+        if (apkCode <= installedCode) throw new PackageError("安装包的版本号未高于当前版本。");
+        if (release.fromStorage() && release.versionCode != apkCode)
+            throw new PackageError("安装包的版本号与更新清单不一致。");
+    }
+
     private final String current, target;
     final long size;
     String stage;

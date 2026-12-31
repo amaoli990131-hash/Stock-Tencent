@@ -35,15 +35,20 @@
       mtd:closes.mtd??null,ytd:closes.ytd??null,
       r20:(last/closes[n-21]-1)*100,r60:(last/closes[n-61]-1)*100};
   }
+  // Keep cheap filters and the final pass identical. In particular a first-day
+  // listing has no previous bars and must never gate the rest of the screen.
+  function candidate(q,f) {
+    if (!f || !f.industry || !q.name || /ST|退|停牌|^[NC]/i.test(q.name.replace(/\s/g,''))) return false;
+    return [q.price,q.amount,q.pe,q.pct,f.rev,f.profit,f.roe,f.flowTTM].every(finite) &&
+      q.amount>=1e8 && q.pe>0 && q.pe<=80 && q.pct<9.5 &&
+      f.rev>=10 && f.profit>=15 && f.roe>0 && f.flowTTM>0;
+  }
   function screen(quotes,factors,history) {
     const qualified=[];
     let covered=0;
     for (const q of quotes) {
       const f=factors.data[q.id];
-      if (!f || !f.industry || !q.name || /ST|退|停牌|^[NC]/i.test(q.name.replace(/\s/g,''))) continue;
-      if (![q.price,q.amount,q.pe,q.pct,f.rev,f.profit,f.roe,f.flowTTM].every(finite)) continue;
-      if (q.amount<1e8 || q.pe<=0 || q.pe>80 || q.pct>=9.5 ||
-          f.rev<10 || f.profit<15 || f.roe<=0 || f.flowTTM<=0) continue;
+      if (!candidate(q,f)) continue;
       const closes=history[q.id], t=trend(closes);
       if (!t || closes[closes.length-1]!==q.price) continue;
       covered++;
@@ -76,5 +81,5 @@
     last.setUTCDate(Math.min(last.getUTCDate(),d.getUTCDate()));
     return last.toISOString().slice(0,10);
   }
-  root.Beginner=Object.freeze({trend,screen,list,horizon});
+  root.Beginner=Object.freeze({candidate,trend,screen,list,horizon});
 })(globalThis);

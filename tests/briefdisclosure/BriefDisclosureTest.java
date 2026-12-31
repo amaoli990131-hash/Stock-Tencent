@@ -57,6 +57,13 @@ public final class BriefDisclosureTest {
         check(collect(row(5).put("display_time","2026-12-30 13:58:16")).getJSONArray("unknown").length()==1,"future");
         check(collect(row(6).put("display_time","2026-12-30")).getJSONArray("unknown").length()==1,"unknown time");
         check(collect(row(7).put("title_ch","")).getJSONArray("unknown").length()==1,"missing title");
+        for (Object bad : new Object[]{42, false, new JSONObject(), new JSONArray(), JSONObject.NULL, " NULL ", "　"}) {
+            JSONObject invalidTitle = collect(row(11).put("title_ch",bad).put("title",JSONObject.NULL));
+            check(invalidTitle.getJSONArray("events").length()==0 &&
+                    invalidTitle.getJSONArray("unknown").getString(0).equals("sz000811"),"no usable title: "+bad);
+        }
+        JSONObject fallback = collect(row(12).put("title_ch",JSONObject.NULL).put("title","  公司合同公告  "));
+        check(fallback.getJSONArray("events").getJSONObject(0).getString("title").equals("公司合同公告"),"text fallback");
         check(collect(row(8).put("display_time","2026-02-30 12:30:00")).getJSONArray("unknown").length()==1,"impossible calendar date");
         check(collect(row(9).put("codes",new JSONArray().put(code("000811","1","A")))).getJSONArray("unknown").length()==1,"market mismatch");
         JSONArray many = new JSONArray().put(code("000001","1","Index")).put(code("399001","0","Index"))

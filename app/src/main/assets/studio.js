@@ -17,6 +17,7 @@ window.makeStudio = function({get,put,esc,icon,toast,sheet,close,apply,render,fe
   const modeTitle=d=>d.name||classic[d.classic]||(d.keys.length>1?(d.op==='AND'?'全部命中':'任一命中')+' · '+d.keys.length+' 项':d.keys.length?rule[d.keys[0]].name:'自定义筛选');
   let config=get('screen-v2',null)||preset('quality_growth'), saved=get('savedScreens',[]);
   let draft,section=1,group=0,multi=false,query='',pendingDelete=-1;
+  let guideKey='',guideQuery='',guideGroup='',guideY=0,fromIndex=false;
   let job=0, message='',error='',results=null,previous=null;
   const snapshots={},inflight={};
   if (config.keys?.some(isTech)) Series.warm();
@@ -54,8 +55,8 @@ window.makeStudio = function({get,put,esc,icon,toast,sheet,close,apply,render,fe
     };
     (async()=>{
       try {
-        const [f,e,x]=await Promise.all([load('factors'),news.length?load('events',force):null,
-          ex?load('extreme',force):null,tech?Series.prepare(rows.map(q=>q.id),date,progress):null]);
+        const [f,e,x,snapshot]=await Promise.all([load('factors'),news.length?load('events',force):null,
+          ex?load('extreme',force):null,tech?Series.forScreen(rows.map(q=>q.id),date,progress):null]);
         if(job!==ticket)return;
         if(!f?.data||!f.date||f.date>date)throw Error('尚未取得适用的财报，无法进行四维排名。');
         if(today()!==f.fetched&&Date.parse(today())-Date.parse(f.fetched)>7*86400000)
@@ -68,10 +69,10 @@ window.makeStudio = function({get,put,esc,icon,toast,sheet,close,apply,render,fe
         const input=Engine.eligible(rows);
         if(input.length<rows.length*.95)throw Error('部分报价已过期，请刷新行情。');
         progress('正在计算四维分数和全量命中…');
-        const history=tech?Series.current(input,d.keys.filter(isTech).every(k=>k.includes('macd'))):null;
+        const history=tech?snapshot(input,d.keys.filter(isTech).every(k=>k.includes('macd'))):null;
         if(tech&&Object.keys(history).length<input.length*.99)throw Error('技术指标的价量覆盖不足，请刷新行情。');
         const data=Strategy.run(input,d,f,e,history,x);
-        results={...data,date,finDate:f.date,fetched:f.fetched,news:news.map(k=>rule[k].name+' '+e.dates[k]),
+        results={...data,date,finDate:f.date,fetched:f.fetched,missing:tech?input.length-Object.keys(history).length:0,news:news.map(k=>rule[k].name+' '+e.dates[k]),
           seconds:((performance.now()-started)/1000).toFixed(2)};
         message='';
       }catch(err){
@@ -105,7 +106,7 @@ window.makeStudio = function({get,put,esc,icon,toast,sheet,close,apply,render,fe
   function summary(){
     if(!results||!config.keys.length)return '';
     const parts=config.keys.map(k=>rule[k].name+' '+results.counts[k]+' 只');
-    return `<div class="summaryKeys">${esc(parts.join(config.op==='AND'?' ∩ ':' ∪ '))} · 筛选用时 ${results.seconds} 秒${results.news.length?'<br>事件日 · '+esc(results.news.join('，')):''}</div>`;
+    return `<div class="summaryKeys">${esc(parts.join(config.op==='AND'?' ∩ ':' ∪ '))} · 筛选用时 ${results.seconds} 秒${results.news.length?'<br>事件日 · '+esc(results.news.join('，')):''}${results.missing?'<br>'+results.missing+' 只股票缺少日线或价量，未计算技术信号。':''}</div>`;
   }
   function rules(){
     if(config.classic)return '';
@@ -137,6 +138,8 @@ window.makeStudio = function({get,put,esc,icon,toast,sheet,close,apply,render,fe
     multi=draft.keys.length>1;group=rule[draft.keys[0]]?.group||0;
     query='';pendingDelete=-1;
     sheet('studio','策略选股','<div id="builder"></div>');
+    document.querySelector('.studio .sheetTop h2').insertAdjacentHTML('afterend',
+      b('manual',icon('book',16)+'策略说明书',false,'manualLink'));
     build();
   }
   const b=(action,text,selected='',cl='')=>`<button class="${cl}${selected?' selected':''}" data-do="st:${action}">${text}</button>`;
@@ -156,12 +159,69 @@ window.makeStudio = function({get,put,esc,icon,toast,sheet,close,apply,render,fe
     const needle=query.toLowerCase().trim();
     const choices=needle?catalog.filter(x=>x.name.toLowerCase().includes(needle)||groups[x.group].group.includes(needle)):groups[group].items;
     return `<div class="catalog ${needle?'filtered':''}">${needle?'':`<div class="groups">${groups.map((g,i)=>b('group:'+i,`<span>${g.group.replace('技术面-','')}</span><small>${g.items.length}</small>`,i===group)).join('')}</div>`}
-      <div class="signals">${choices.map(x=>b('key:'+x.key,`<span>${x.name}</span>${draft.keys.includes(x.key)?icon('check',16):icon('plus',14)}`,draft.keys.includes(x.key))).join('')||'<p>没有匹配项</p>'}</div></div>
+      <div class="signals">${choices.map(x=>`<div class="signalRow">${b('key:'+x.key,`<span>${x.name}</span>${draft.keys.includes(x.key)?icon('check',16):icon('plus',14)}`,draft.keys.includes(x.key))}<button class="signalHelp" data-do="st:explain:${x.key}" aria-label="阅读${esc(x.name)}说明">${icon('book',17)}</button></div>`).join('')||'<p>没有匹配项</p>'}</div></div>
       <div id="focusRule">${focusRule()}</div>`;
   }
   function focusRule(){
     const last=draft.keys[draft.keys.length-1];
     return last?`<div class="focusRule"><b>${rule[last].name}</b><p>${esc(describe(last))}</p></div>`:'<p class="caption">点选策略查看判定条件。跨组选择请用「自由组合」。</p>';
+  }
+  // Reading never changes the current screen or an unfinished combination.
+  function guideList(){
+    const needle=guideQuery.trim().toLowerCase().replace(/\s/g,'');
+    const items=catalog.filter(x=>{
+      const g=StrategyGuide[x.key];
+      return (guideGroup===''||String(x.group)===guideGroup)&&
+        [x.name,groups[x.group].group,g.plain,g.rule].join(' ').toLowerCase().replace(/\s/g,'').includes(needle);
+    });
+    let last=-1;
+    return (needle||guideGroup!==''?`<div class="guideCount">找到 ${items.length} 项策略</div>`:'')+
+      (items.map(x=>{
+        const label=last!==x.group?`<h3>${esc(groups[x.group].group)}</h3>`:'';
+        last=x.group;
+        return label+b('read:'+x.key,`<span><b>${esc(x.name)}</b><small>${esc(StrategyGuide[x.key].plain)}</small></span>${icon('next',16)}`,false,'guideItem');
+      }).join('')||'<p>没有匹配的策略。试试“股息”“均线”或“金叉”。</p>');
+  }
+  function showGuide(key=''){
+    let book=document.querySelector('#strategyBook');
+    if(!book){
+      book=document.createElement('section');book.id='strategyBook';
+      document.querySelector('.sheet.studio').append(book);
+      document.querySelector('#builder').setAttribute('inert','');
+      document.querySelector('.studio .sheetTop').setAttribute('inert','');
+    }
+    guideKey=key;
+    const bar=`<div class="guideBar">${b('guideBack',icon('back',17)+(key&&fromIndex?'目录':'返回'))}<b>策略说明书</b><span>${catalog.length} 项</span></div>`;
+    if(!key){
+      book.innerHTML=bar+`<div class="guideSearch"><div class="findRule">${icon('search',17)}<input type="search" id="guideQuery" aria-label="搜索策略说明" placeholder="搜策略名或关键词" value="${esc(guideQuery)}"></div>
+        <select id="guideGroup" aria-label="策略说明分类"><option value="">全部分类</option>${groups.map((g,i)=>`<option value="${i}" ${String(i)===guideGroup?'selected':''}>${esc(g.group.replace('技术面-',''))}</option>`).join('')}</select></div>
+        <div class="guideBody" id="guideList">${guideList()}</div>`;
+      const list=book.querySelector('#guideList');
+      list.scrollTop=guideY;
+      book.querySelector('input').oninput=e=>{guideQuery=e.target.value;list.innerHTML=guideList();list.scrollTop=0};
+      book.querySelector('select').onchange=e=>{guideGroup=e.target.value;list.innerHTML=guideList();list.scrollTop=0};
+      return;
+    }
+    const x=rule[key], g=StrategyGuide[key], picked=draft.keys.includes(key);
+    const extra=(isNews(key)&&snapshots.events)||(isExtreme(key)&&snapshots.extreme);
+    book.innerHTML=bar+`<div class="guideBody">
+      <div class="guideLead"><small>${esc(groups[x.group].group)}</small><h2>${esc(x.name)}</h2><p>${esc(g.plain)}</p></div>
+      <div class="guideNotes"><h3>${icon('settings',17)}怎样才算符合</h3><p>${esc(g.rule)}</p>
+        ${extra?'<p>'+esc(describe(key))+'</p>':''}
+        <h3>${icon('edit',17)}举个例子 <small>虚构数据</small></h3><p>${esc(g.example)}</p>
+        <h3>${icon('risk',17)}容易误解的地方</h3><p>${esc(g.caution)}</p></div>
+      <p class="guideTip">${isTech(key)?'日线按交易日计算。盘中用最新价暂代收盘价，收盘时信号可能变化。':''}命中这项策略只说明条件符合。板块、其他条件和排序也会影响最终名单。</p></div>
+      <div class="guideActions">${b('contents',icon('list',16)+'全部策略')}${b('chooseGuide:'+key,picked?'已选中 · 返回策略库':multi?'加入组合':'选用此策略',false,'run')}</div>`;
+  }
+  function hideGuide(){
+    document.querySelector('#strategyBook')?.remove();
+    document.querySelector('#builder')?.removeAttribute('inert');
+    document.querySelector('.studio .sheetTop')?.removeAttribute('inert');
+  }
+  function back(){
+    if(!document.querySelector('#strategyBook'))return false;
+    if(guideKey&&fromIndex)showGuide();else hideGuide();
+    return true;
   }
   function controls(){
     return `<div class="spread"><h3>股票范围</h3>${b('reset','重置条件',false,'plain')}</div>
@@ -211,6 +271,29 @@ window.makeStudio = function({get,put,esc,icon,toast,sheet,close,apply,render,fe
   }
   function action(code){
     const [,cmd,a]=code.split(':');
+    if(cmd==='manual'||cmd==='explain'){
+      if(!document.querySelector('#builder'))open(1);
+      guideQuery='';guideGroup='';guideY=0;fromIndex=false;
+      showGuide(cmd==='explain'?a:'');return;
+    }
+    if(cmd==='read'){
+      guideY=document.querySelector('#guideList').scrollTop;
+      fromIndex=true;showGuide(a);return;
+    }
+    if(cmd==='guideBack'){back();return}
+    if(cmd==='contents'){guideQuery='';guideGroup='';guideY=0;showGuide();return}
+    if(cmd==='chooseGuide'){
+      if(multi&&draft.keys.length>=6&&!draft.keys.includes(a)){toast('最多组合 6 项策略');return}
+      if(section===2&&!valid())return;
+      hideGuide();
+      if(draft.id||draft.classic)draft=blank();
+      section=1;group=rule[a].group;query='';
+      if(!draft.keys.includes(a)){draft.keys=multi?[...draft.keys,a]:[a];rename()}
+      build();
+      document.querySelector('.groups .selected')?.scrollIntoView({block:'nearest'});
+      document.querySelector('[data-do="st:key:'+a+'"]')?.scrollIntoView({block:'nearest'});
+      return;
+    }
     if(cmd==='quick'){select(preset(a));return}
     if(cmd==='open'||cmd==='library'){open(cmd==='library'?1:config.id||config.classic?0:config.keys.length?1:2);return}
     const panel=document.querySelector('.buildPanel');
@@ -255,7 +338,7 @@ window.makeStudio = function({get,put,esc,icon,toast,sheet,close,apply,render,fe
     if(document.querySelector('.groups'))document.querySelector('.groups').scrollTop=gy;
     if(cmd!=='group'&&document.querySelector('.signals'))document.querySelector('.signals').scrollTop=sy;
   }
-  return {update,action,quick,list,match,meta,rules,summary,factors:()=>load('factors'),
+  return {update,action,quick,list,match,meta,rules,summary,back,factors:()=>load('factors'),
     title:()=>esc(modeTitle(config)),classic:()=>config.classic,progress:()=>message,error:()=>error,
     tags:p=>p.hits?.length?`<div class="hitTags">${esc(names(p.hits))}</div>`:''};
 };

@@ -25,6 +25,8 @@ public final class BriefDisclosure {
     private static final Pattern ART = Pattern.compile("AN[0-9]{18}");
     private static final Pattern SH = Pattern.compile("(?:60[0135]|688)[0-9]{3}");
     private static final Pattern SZ = Pattern.compile("(?:00[0123]|30[012])[0-9]{3}");
+    private static final Pattern TITLE_LETTER = Pattern.compile("\\p{L}");
+    private static final Pattern CONTROL = Pattern.compile("\\p{Cntrl}");
     private static final AtomicBoolean BUSY = new AtomicBoolean();
     private static long next;
 
@@ -103,6 +105,19 @@ public final class BriefDisclosure {
         return page;
     }
 
+    // optString would turn a malformed JSON object, number or boolean into
+    // apparent evidence. Recheck cached and manually supplied titles as well.
+    static String titleText(Object raw) {
+        if (!(raw instanceof String)) return "";
+        String text = ((String)raw).trim();
+        if (text.length() > 512 || !TITLE_LETTER.matcher(text).find() || CONTROL.matcher(text).find()
+                || (text.startsWith("{") && text.endsWith("}"))
+                || (text.startsWith("[") && text.endsWith("]"))
+                || "null".equalsIgnoreCase(text) || "true".equalsIgnoreCase(text) || "false".equalsIgnoreCase(text))
+            return "";
+        return text;
+    }
+
     private static LocalDateTime displayTime(String time) {
         try {
             if (time.length()==19) return LocalDateTime.parse(time,BriefCalendar.STAMP);
@@ -176,10 +191,9 @@ public final class BriefDisclosure {
                 LocalDateTime published = displayTime(item.optString("display_time",""));
                 if (published != null && !published.isAfter(since)) continue;
                 Set<String> affected = symbols(item.getJSONArray("codes"),unknown);
-                String title = item.optString("title_ch","").trim();
-                if (title.isEmpty() || "null".equals(title)) title = item.optString("title","").trim();
-                if (published==null || published.isAfter(received) || title.isEmpty() || "null".equals(title)
-                        || title.length()>512 || title.matches("(?s).*\\p{Cntrl}.*")) {
+                String title = titleText(item.opt("title_ch"));
+                if (title.isEmpty()) title = titleText(item.opt("title"));
+                if (published==null || published.isAfter(received) || title.isEmpty()) {
                     unknown.addAll(affected);
                     continue;
                 }

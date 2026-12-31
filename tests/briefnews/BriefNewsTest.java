@@ -65,6 +65,23 @@ public class BriefNewsTest {
         a.getJSONArray("events").put(a.getJSONArray("events").getJSONObject(0));
         JSONObject p=result(a,null);
         ok(p.getInt("delta")==3 && p.getJSONArray("sources").length()==1);
+        JSONObject conflicting=input();
+        JSONArray copies=conflicting.getJSONArray("checks").getJSONObject(0).getJSONArray("events");
+        copies.put(event("股东减持公告"));
+        ok(!result(a,BriefNews.manual(conflicting,null,NOW)).getBoolean("verified"));
+        copies.put(0,event("业绩预增公告"));
+        JSONObject same=result(a,BriefNews.manual(conflicting,null,NOW));
+        ok(same.getBoolean("verified") && same.getInt("delta")==3 && same.getJSONArray("sources").length()==1);
+        copies.put(0,event("业绩预增公告").put("published","2026-12-29 21:11:00"));
+        ok(!result(a,BriefNews.manual(conflicting,null,NOW)).getBoolean("verified"));
+        copies.put(0,event("业绩预增15%"));
+        ok(!result(automatic("业绩预增1.5%"),BriefNews.manual(conflicting,null,NOW)).getBoolean("verified"));
+        copies.put(0,event("被立案调查"));
+        ok(result(a,BriefNews.manual(conflicting,null,NOW)).getBoolean("veto"));
+        ok(!result(automatic(" NULL "),null).getBoolean("verified"));
+        // Old optString caches may contain a stringified JSON value.
+        ok(!result(automatic(new JSONObject().put("title","业绩预增").toString()),null).getBoolean("verified"));
+        ok(!result(automatic(new JSONArray().put("业绩预增").toString()),null).getBoolean("verified"));
         JSONObject rss=event("全国规模以上工业利润增长").put("provider","国家统计局")
                 .put("url","https://www.stats.gov.cn/sj/zxfb/202612/t20261229_12345.html")
                 .put("received",D+" 13:40:01").put("verified",D+" 13:41:00");

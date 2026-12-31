@@ -131,6 +131,33 @@ public final class BriefEngineTest {
         JSONObject integrated = BriefEngine.select(ids,m,factors,series,now,BriefNews::check);
         check(integrated.getInt("unchecked")==3 && integrated.getInt("eligible")==1,"per-company evidence integration");
         check(!BriefComment.describe(integrated.getJSONArray("picks").getJSONObject(0)).isEmpty(),"integrated explanation");
+        // Test the real index parser, stock-level verification and ranking together.
+        JSONArray entries = new JSONArray();
+        int seq = 0;
+        for (String id : ids) {
+            JSONObject owner = new JSONObject().put("stock_code",id.substring(2))
+                    .put("market_code",id.startsWith("sh") ? "1" : "0").put("ann_type","A");
+            entries.put(new JSONObject().put("art_code","AN20261230100000000"+seq++)
+                    .put("codes",new JSONArray().put(owner)).put("notice_date",DAY.toString())
+                    .put("display_time","2026-12-30 12:00:00")
+                    .put("title_ch",id.equals("sh600000") ? new JSONObject() : "公司公告"));
+        }
+        JSONObject index = new JSONObject().put("success",true).put("data",new JSONObject()
+                .put("page_size",100).put("page_index",1).put("total_hits",entries.length()).put("list",entries));
+        Clock clock = Clock.fixed(DAY.atTime(13,50).atZone(BriefCalendar.ZONE).toInstant(),BriefCalendar.ZONE);
+        JSONObject source = BriefDisclosure.collect(DAY,page -> index,clock).put("bulletins",new JSONArray());
+        BriefNews.activate(source,null,now);
+        JSONObject partial = BriefEngine.select(ids,m,factors,series,now,BriefNews::check);
+        JSONArray survivors = partial.getJSONArray("picks");
+        check(partial.getInt("unchecked")==1 && partial.getInt("eligible")==3
+                && survivors.length()==2 && "published".equals(partial.getString("status")),"one invalid title stays local");
+        check(survivors.getJSONObject(0).getString("id").equals("sh600001")
+                && survivors.getJSONObject(1).getString("id").equals("sh600002"),"next verified stocks replace missing leader");
+        for (int i=0;i<entries.length();i++) entries.getJSONObject(i).put("title_ch",42);
+        BriefNews.activate(BriefDisclosure.collect(DAY,page -> index,clock).put("bulletins",new JSONArray()),null,now);
+        JSONObject unavailable = BriefEngine.select(ids,m,factors,series,now,BriefNews::check);
+        check(unavailable.getInt("unchecked")==4 && unavailable.getJSONArray("picks").length()==0
+                && "insufficient".equals(unavailable.getString("status")),"all malformed is not a valid empty result");
         check(picks.getJSONObject(0).getString("id").equals("sh600000"),"order by code");
         check(picks.getJSONObject(0).getDouble("low")==15.8 && picks.getJSONObject(0).getDouble("high")==17.34,"prior range");
         check(picks.getJSONObject(0).getString("reason").contains("虚构公告"),"news explanation");
@@ -180,7 +207,11 @@ public final class BriefEngineTest {
         BriefHistory fall = history();
         fall.close[60] = 7;
         check(BriefEngine.score(quote("sh600010"),growth(),fall) == null,"drawdown");
-        check(BriefEngine.demo().getJSONArray("picks").length()==1,"demonstration");
+        JSONObject demo=BriefEngine.demo();
+        check(demo.getBoolean("demo") && demo.getJSONArray("picks").length()==1,"demonstration");
+        check(demo.getInt("unchecked")==1 && demo.getInt("total")==2
+                && demo.getJSONArray("picks").getJSONObject(0).getString("id").equals("demo0001"),
+                "demo shows only the verified survivor");
     }
     static void bars() throws Exception {
         Set<String> wanted = Collections.singleton("sh600000");
