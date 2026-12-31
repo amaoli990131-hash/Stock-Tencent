@@ -57,6 +57,10 @@ final class BriefArchive {
         LocalTime received = clock(issue, "quoteReceived");
         check(!started.isBefore(BriefCalendar.END) && !through.isBefore(started) && !requested.isBefore(through)
                 && !received.isBefore(requested) && !completed.isBefore(received));
+        if (issue.has("individualThrough")) {
+            LocalTime checked = clock(issue, "individualThrough");
+            check(!checked.isBefore(received) && !checked.isAfter(completed));
+        }
         boolean closed = completed.getHour() >= 15;
         check((received.getHour() >= 15) == closed && (closed ? "close" : "live").equals(issue.opt("quoteBasis")));
         if (issue.has("original")) {
@@ -79,7 +83,7 @@ final class BriefArchive {
         check(!issue.has("supplement") || issue.opt("supplement") instanceof Boolean);
         boolean supplement = issue.optBoolean("supplement");
         boolean finished = status.equals("published") || status.equals("empty");
-        check((!supplement || finished) && (supplement || !issue.has("original")));
+        check((!supplement || finished) && (supplement || (!issue.has("original") && !issue.has("individualThrough"))));
         LocalTime time = supplement ? clock(issue, "completed") : LocalTime.parse(text(issue, "completed", 8));
         LocalTime observed = supplement ? validateSupplement(issue, date, time, now) : time;
         JSONArray picks = issue.getJSONArray("picks");
@@ -95,22 +99,39 @@ final class BriefArchive {
                     && issue.getInt("eligible") <= issue.getInt("valid")
                     && picks.length() == Math.min(2, issue.getInt("eligible")));
         }
+        boolean preview = issue.has("preview");
+        JSONArray rows = preview ? issue.getJSONArray("preview") : picks;
+        if (preview) {
+            check(picks.length() == 0 && rows.length() <= 2);
+            if (!supplement && issue.has("quoteReceived")) {
+                observed = clock(issue, "quoteReceived");
+                check(!observed.isAfter(time));
+            }
+            check(!date.atTime(observed).isAfter(now));
+        }
         Set<String> ids = new HashSet<>();
-        for (int i = 0; i < picks.length(); i++) {
-            JSONObject p = picks.getJSONObject(i);
+        for (int i = 0; i < rows.length(); i++) {
+            JSONObject p = rows.getJSONObject(i);
             String id = text(p,"id",8);
             check(id.matches("(?:sh(?:60[0135]|688)|sz(?:00[0123]|30[012]))[0-9]{3}") && ids.add(id));
-            text(p,"name",64); text(p,"reason",4096); text(p,"risk",4096); text(p,"board",64);
-            LocalTime quote = LocalTime.parse(text(p,"quoteTime",8));
-            check((!supplement && !p.has("quoteDate")) || date.toString().equals(p.opt("quoteDate")));
+            text(p,"name",64); text(p,"reason",4096); text(p,"risk",4096);
+            LocalTime quote = preview ? clock(p,"quoteTime") : LocalTime.parse(text(p,"quoteTime",8));
+            check((!supplement && !preview && !p.has("quoteDate")) || date.toString().equals(p.opt("quoteDate")));
             check(!quote.isAfter(observed));
             if (supplement) {
                 check(time.getHour() >= 15 ? quote.getHour() >= 15
                         : quote.getHour() == 14 && !quote.isBefore(time.minusSeconds(120)));
             } else check(quote.getHour() == 14 && quote.getMinute() < 10);
-            double price = number(p,"price"), score = number(p,"score");
-            check(price > 0 && score >= 0 && score <= 100 && number(p,"low") > 0
-                    && number(p,"high") >= p.getDouble("low"));
+            double price = number(p,"price"), score = number(p,preview ? "baseScore" : "score");
+            check(price > 0 && score >= 0 && score <= 100);
+            if (preview) {
+                // A screening observation has no publication or performance record.
+                text(p,"previewReason",4096);
+                check(!p.has("score") && !p.has("sources") && !p.has("review"));
+                continue;
+            }
+            text(p,"board",64);
+            check(number(p,"low") > 0 && number(p,"high") >= p.getDouble("low"));
             JSONArray sources = p.getJSONArray("sources");
             check(sources.length() <= 128);
             for (int j = 0; j < sources.length(); j++) {

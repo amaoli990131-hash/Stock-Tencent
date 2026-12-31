@@ -130,6 +130,18 @@ public final class BriefEngineTest {
         JSONObject unchecked=BriefEngine.select(ids,market,factors,history,DAY.atTime(14,22),(id,n,d)->null,late);
         check("insufficient".equals(unchecked.getString("status")) && unchecked.getJSONArray("picks").length()==0,
                 "all missing disclosures cannot produce a supplement");
+        JSONArray preview=unchecked.getJSONArray("preview");
+        check(!partial.has("preview") && preview.length()==2 && preview.getJSONObject(0).has("previewReason")
+                && !preview.getJSONObject(0).has("score") && !preview.getJSONObject(0).has("review")
+                && !preview.getJSONObject(0).has("sources"),"isolated observation list only when no formal pick");
+        JSONObject blocked=BriefEngine.select(ids,market,factors,history,DAY.atTime(14,22),(id,n,d)->
+                id.startsWith("sh") ? news(true,true,0) : news(false,false,0).put("blocked",id.startsWith("sz3")),late);
+        check(blocked.getJSONArray("preview").length()==1 &&
+                "sz000001".equals(blocked.getJSONArray("preview").getJSONObject(0).getString("id")),
+                "known risk and ambiguous critical disclosures excluded from preview");
+        JSONObject vetoed=BriefEngine.select(ids,market,factors,history,DAY.atTime(14,22),(id,n,d)->news(true,true,0),late);
+        check(vetoed.getJSONArray("preview").length()==0 && "empty".equals(vetoed.getString("status")),
+                "no padding the list when everyone is vetoed");
         for(int i=0;i<rows.length();i++) rows.getJSONObject(i).put("time","20261230145959");
         JSONObject before=BriefEngine.select(ids,market,factors,history,close.minusSeconds(1),normal,late);
         reject(() -> BriefEngine.verifyFresh(market,before,close.minusSeconds(1),close),"must refetch if validation crosses close");

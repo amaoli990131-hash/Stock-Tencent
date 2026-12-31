@@ -54,7 +54,16 @@ final class BriefTasks {
         boolean working=supplementing;
         String error=allowed&&!working&&date.equals(pref.getString("supplementDate",""))?
                 pref.getString("supplementError",""):"";
+        JSONObject preview=null;
+        if(allowed){
+            try{
+                JSONObject prior=new JSONObject(pref.getString("supplementPreview","{}"));
+                if(date.equals(prior.optString("date")) && "insufficient".equals(prior.optString("status")))
+                    preview=prior;
+            }catch(JSONException ignored){/* A transient view cannot block the daily edition. */}
+        }
         return new JSONObject().put("today",date).put("enabled",BriefAlarm.enabled(c))
+                .put("supplementPreview",preview)
                 .put("canSupplement",allowed).put("supplementing",working).put("supplementError",error)
                 .put("afterClose",!at.toLocalTime().isBefore(LocalTime.of(15,0)))
                 .put("running",active.get()||preparing.get()).put("exact",BriefAlarm.exact(c))
@@ -169,15 +178,18 @@ final class BriefTasks {
                     msg="本期已有有效结果，保留原记录。";return;
                 }
                 prefs(c).edit().remove("supplementError").putString("supplementDate",date).apply();
-                message(c,"正在重新核查当日公告和快讯…");
+                message(c,"正在获取当日快讯…");
                 BriefNews.Batch news=BriefNews.supplement(c,began);
                 if(stopped.getAsBoolean()||ticket!=generation.get())return;
-                message(c,"正在核对沪深 A 股行情、财务指标和历史走势…");
+                message(c,"正在扫描沪深 A 股，按初筛结果逐股核对公告…");
                 JSONObject report=BriefEngine.scanSupplement(c,news);
                 if(stopped.getAsBoolean()||ticket!=generation.get())return;
                 if("insufficient".equals(report.optString("status"))){
-                    error=report.optString("quoteReceived")+" 核对 "+report.getInt("total")+" 只，"
-                            +report.getInt("valid")+" 只有效报价。"+report.optString("reason","资料尚未核实，请稍后重试。");
+                    if(!date.equals(report.optString("date"))||!date.equals(today().toString()))return;
+                    // Preserve the latest complete quote screen independently
+                    // of immutable editions, backups, and performance reviews.
+                    report.put("at",report.getString("quoteReceived"));
+                    prefs(c).edit().putString("supplementPreview",report.toString()).remove("supplementError").apply();
                     return;
                 }
                 report.put("started",began.format(HMS)).put("attempts",1).put("mode","trial")
@@ -186,6 +198,7 @@ final class BriefTasks {
                     error="数据已过期或今天已有结果，请查看最新记录。";return;
                 }
                 saved=true;
+                prefs(c).edit().remove("supplementPreview").remove("supplementError").apply();
                 int count=report.getJSONArray("picks").length();
                 msg=count==0?"补选完成，今日无股票达标。":"补选完成 · 入选 "+count+" 只";
                 BriefService.notifyResult(c,msg,date);

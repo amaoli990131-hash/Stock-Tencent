@@ -87,6 +87,18 @@ main.briefPage{padding-bottom:env(safe-area-inset-bottom);overflow-wrap:anywhere
 .jb-supplement .primary{gap:8px;width:100%;max-width:300px;min-height:46px;background:linear-gradient(128deg,#4f3daa,#7057d6);box-shadow:0 4px 10px #5a46ba20}
 .jb-supplement>.jb-link:last-child{width:100%;border:0;margin:4px 0 -4px}
 .jb-supplement p:not(.jb-caption){max-width:22em;text-wrap:balance}
+.jb-observations{margin-top:10px;padding-bottom:2px}
+.jb-observations>.jb-caption{margin:2px 0 10px;font-size:12px}
+.jb-observation{border-top:1px solid var(--line);padding:11px 0 13px}
+.jb-observation button{width:100%;text-align:left;min-height:46px}
+.jb-observation strong,.jb-observation b{font-size:18px;color:var(--ink);font-weight:650}
+.jb-observation button svg{color:var(--brand)}
+.jb-observation button>span:last-child{flex:none}
+.jb-card .jb-observation p:not(.jb-caption){margin:6px 0;font-size:13px;line-height:1.65}
+.jb-observation .jb-caption{font-size:12px;color:#626276}
+.jb-hold{display:flex;gap:5px;align-items:flex-start;font-size:13px;color:#804508;line-height:1.6}
+.jb-hold svg{margin-top:3px}
+.jb-observations+.jb-check+.jb-link{margin:-7px 0 5px}
 @media(prefers-reduced-motion:reduce){.jb-orb.spin svg{animation:none}}
 .jb-setting{justify-content:space-between;gap:8px;padding:10px 0;text-align:left}
 .jb-setting:not(:first-child){border-top:1px solid var(--line);min-height:50px}

@@ -116,6 +116,29 @@ public class BriefNewsTest {
         ok(!BriefNews.supplement(live,null,began,checked).check(ID,"样本公司",DAY,"").getBoolean("verified"));
         row.put("published",D+" 14:15:00");
         ok(BriefNews.supplement(live,null,DAY.atTime(14,10),checked).check(ID,"样本公司",DAY,"").getBoolean("verified"));
+        JSONObject quiet=new JSONObject().put("individual",ID).put("date",D).put("checkedRows",10)
+                .put("through",D+" 14:22:10").put("events",new JSONArray()).put("unknown",new JSONArray());
+        JSONObject base=automatic("普通公告").put("events",new JSONArray()).put("through",D+" 14:22:01");
+        BriefNews.Batch fresh=BriefNews.supplement(base,null,began,checked);
+        ok(!fresh.check(ID,"样本公司",DAY,"").getBoolean("verified"));
+        reject(()->fresh.attach("sz000001",quiet,began,checked));
+        reject(()->fresh.attach(ID,quiet,began,checked.minusSeconds(3)));
+        reject(()->fresh.attach(ID,quiet,checked,checked));
+        reject(()->fresh.attach(ID,quiet.put("checkedRows",0),began,checked));
+        reject(()->fresh.attach(ID,quiet.put("checkedRows",101),began,checked));
+        fresh.attach(ID,quiet.put("checkedRows",10),began,checked);
+        JSONObject neutral=fresh.check(ID,"样本公司",DAY,"");
+        ok(neutral.getBoolean("verified")&&!neutral.getBoolean("veto")&&neutral.getInt("delta")==0
+                && neutral.getJSONArray("sources").getJSONObject(0).getBoolean("none"));
+        ok(!fresh.check("sz000001","另一公司",DAY,"").getBoolean("verified"));
+        // The regular scan cannot borrow a post-cutoff individual check.
+        JSONObject early=automatic("普通公告").put("events",new JSONArray())
+                .put("individualChecks",new JSONArray().put(quiet));
+        ok(!result(early,null).getBoolean("verified"));
+        quiet.put("through",D+" 13:40:59");
+        ok(result(early,null).getInt("delta")==0);
+        ok(result(automatic("被立案调查").put("individualChecks",new JSONArray().put(quiet)),null).getBoolean("veto"));
+        ok(result(automatic("重大事项进展").put("individualChecks",new JSONArray().put(quiet)),null).getBoolean("blocked"));
         System.out.println("Brief news checks passed: "+n);
     }
 }

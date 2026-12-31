@@ -16,12 +16,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
 
 /** Read-only announcement index. The provider's display time is not an
- * exchange publication certificate. No PDF, body, identifier list or account
- * information is sent, requested or persisted by this adapter. */
+ * exchange publication certificate. A targeted query sends just one public
+ * stock code. It never requests a PDF or sends any account information. */
 public final class BriefDisclosure {
     private BriefDisclosure() {}
     private static final String HOST = "https://np-anotice-stock.eastmoney.com/api/security/ann";
     private static final int SIZE = 100, MAX_PAGES = 60, MAX_BYTES = 1024 * 1024;
+    private static final int HISTORY_DAYS = 60;
     private static final Pattern ART = Pattern.compile("AN[0-9]{18}");
     private static final Pattern SH = Pattern.compile("(?:60[0135]|688)[0-9]{3}");
     private static final Pattern SZ = Pattern.compile("(?:00[0123]|30[012])[0-9]{3}");
@@ -42,13 +43,41 @@ public final class BriefDisclosure {
         if (!BUSY.compareAndSet(false,true)) throw new IOException("正在核对公告索引");
         try {
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(120);
-            return collect(day, number -> get(day, number, deadline), Clock.system(BriefCalendar.ZONE));
+            return collect(day, number -> get(day, day.plusDays(1), null, number, deadline), Clock.system(BriefCalendar.ZONE));
         } catch (JSONException | DateTimeException malformed) {
             throw new IOException("公告索引格式或日期异常");
         } finally { BUSY.set(false); }
     }
 
-    private static JSONObject get(LocalDate day, int page, long deadline) throws Exception {
+    // Include enough history to positively identify a quiet issuer, and the
+    // next trading day because nominal dates can be later than display_time.
+    // 'at' is a start time, never a timestamp to assign to new evidence.
+    static JSONObject individual(String id, LocalDateTime at) throws Exception {
+        Clock clock=Clock.system(BriefCalendar.ZONE);
+        if (!BUSY.compareAndSet(false,true)) throw new IOException("正在核对公告索引");
+        try {
+            long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(8);
+            LocalDate day=at.toLocalDate();
+            JSONObject snapshot=individual(id,at,
+                    page -> get(day.minusDays(HISTORY_DAYS), BriefCalendar.next(day), id, page, deadline), clock);
+            require(System.nanoTime()<deadline);
+            return snapshot;
+        } catch (JSONException | DateTimeException malformed) {
+            throw new IOException("个股公告索引格式或日期异常");
+        } finally { BUSY.set(false); }
+    }
+
+    static JSONObject individual(String id, LocalDateTime at, Pages source, Clock clock) throws Exception {
+        LocalDate day=at.toLocalDate();
+        LocalDateTime now=LocalDateTime.now(clock);
+        require(id!=null && id.length()==8 && (id.startsWith("sh") && SH.matcher(id.substring(2)).matches()
+                || id.startsWith("sz") && SZ.matcher(id.substring(2)).matches()));
+        require(now.toLocalDate().equals(day) && !now.isBefore(at) && BriefCalendar.trading(day)
+                && BriefCalendar.next(day)!=null);
+        return collect(day, source, clock, id, now);
+    }
+
+    private static JSONObject get(LocalDate start, LocalDate end, String id, int page, long deadline) throws Exception {
         long wait = next - System.nanoTime();
         if (wait > 0) {
             if (wait > TimeUnit.SECONDS.toNanos(2)) throw new IOException("公告索引暂时限制访问");
@@ -58,11 +87,12 @@ public final class BriefDisclosure {
         if (now >= deadline) throw new IOException("公告核对超时");
         next = now + TimeUnit.SECONDS.toNanos(1);
         URL url = new URL(HOST + "?sr=-1&page_size=" + SIZE + "&page_index=" + page
-                + "&ann_type=A&begin_time=" + day + "&end_time=" + day.plusDays(1));
+                + "&ann_type=A" + (id==null ? "" : "&stock_list="+id.substring(2))
+                + "&begin_time=" + start + "&end_time=" + end);
         HttpURLConnection connection = (HttpURLConnection) url.openConnection();
         try {
-            connection.setConnectTimeout(4500);
-            connection.setReadTimeout(6500);
+            connection.setConnectTimeout(id==null ? 4500 : 2500);
+            connection.setReadTimeout(id==null ? 6500 : 3500);
             connection.setUseCaches(false);
             connection.setInstanceFollowRedirects(false);
             connection.setRequestProperty("User-Agent", "InvestDesk/1.0 (Android)");
@@ -187,8 +217,35 @@ public final class BriefDisclosure {
     }
 
     static JSONObject collect(LocalDate day, Pages source, Clock clock) throws Exception {
+        return collect(day, source, clock, null, null);
+    }
+
+    // Stock-specific queries can include investor relations records (INV).
+    // They may contribute risk information, but cannot by themselves establish
+    // that the provider returned the requested A-share announcement index.
+    private static boolean issuer(JSONArray codes, String id) throws Exception {
+        require(codes.length()>0 && codes.length()<=128);
+        boolean found=false, share=false;
+        for (int i=0; i<codes.length(); i++) {
+            JSONObject code=codes.getJSONObject(i);
+            if (!id.substring(2).equals(code.opt("stock_code"))) continue;
+            List<String> types=Arrays.asList(code.optString("ann_type","").split(","));
+            if (types.contains("Index")) continue;
+            require((id.startsWith("sh") ? "1" : "0").equals(code.optString("market_code",""))
+                    && (types.contains("A") || types.contains("INV")));
+            found=true;
+            share |= types.contains("A");
+        }
+        require(found);
+        return share;
+    }
+
+    private static JSONObject collect(LocalDate day, Pages source, Clock clock, String target, LocalDateTime started) throws Exception {
         LocalDateTime since = BriefCalendar.previous(day).atTime(14,0);
-        LocalDateTime last = null, firstReceived = null;
+        LocalDate start = target==null ? day : day.minusDays(HISTORY_DAYS);
+        LocalDate end = target==null ? day.plusDays(1) : BriefCalendar.next(day);
+        boolean issuerConfirmed=false;
+        LocalDateTime last = started, firstReceived = null;
         int count = -1, pages = 1;
         String anchor = null;
         Set<String> ids = new HashSet<>(), unknown = new TreeSet<>();
@@ -202,6 +259,8 @@ public final class BriefDisclosure {
             JSONArray rows = page.getJSONArray("list");
             if (k == 1) {
                 count = integer(page,"total_hits");
+                // A partial first page can never prove the absence of notices.
+                if (target!=null) require(count<=SIZE);
                 pages = (count + SIZE - 1) / SIZE;
                 if (pages > 1) { anchor=rows.toString(); firstReceived=received; }
             }
@@ -213,10 +272,14 @@ public final class BriefDisclosure {
                 String nominal = item.optString("notice_date","");
                 require(nominal.length()==10 || (nominal.length()==19 && nominal.endsWith(" 00:00:00")));
                 LocalDate notice = LocalDate.parse(nominal.substring(0,10));
-                require(notice.equals(day) || notice.equals(day.plusDays(1)));
+                require(!notice.isBefore(start) && !notice.isAfter(end));
                 LocalDateTime published = displayTime(item.optString("display_time",""));
+                if (target!=null) {
+                    issuerConfirmed |= issuer(item.getJSONArray("codes"),target);
+                    require(published!=null && !published.isAfter(received));
+                }
                 if (published != null && !published.isAfter(since)) continue;
-                Set<String> affected = symbols(item.getJSONArray("codes"),unknown);
+                Set<String> affected = target==null ? symbols(item.getJSONArray("codes"),unknown) : Collections.singleton(target);
                 String title = titleText(item.opt("title_ch"));
                 if (title.isEmpty()) title = titleText(item.opt("title"));
                 if (published==null || published.isAfter(received) || title.isEmpty()) {
@@ -243,7 +306,12 @@ public final class BriefDisclosure {
         require(verified.toLocalDate().equals(day) && !verified.isBefore(last));
         String through = stamp(verified);
         for (int i=0; i<events.length(); i++) events.getJSONObject(i).put("verified",through);
-        return new JSONObject().put("date",day.toString()).put("through",through)
+        JSONObject index = new JSONObject().put("date",day.toString()).put("through",through)
                 .put("events",events).put("unknown",new JSONArray(unknown));
+        if (target!=null) {
+            require(issuerConfirmed && unknown.isEmpty());
+            index.put("individual",target).put("checkedRows",count);
+        }
+        return index;
     }
 }

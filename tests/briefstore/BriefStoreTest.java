@@ -54,6 +54,42 @@ public final class BriefStoreTest {
     static JSONObject readOne(JSONObject row) throws Exception {
         return BriefArchive.read(new ByteArrayInputStream(encode(row)),NOW).entries.get(0);
     }
+    static JSONObject observation() throws Exception {
+        return new JSONObject("{id:'sh600000',name:'样例',price:10,quoteTime:'14:00:12',quoteDate:'2026-12-14',"
+                + "baseScore:78.5,reason:'初筛依据',risk:'风险',previewReason:'公告未核实',ma20:9.8}");
+    }
+    static void previewChecks() throws Exception {
+        JSONObject report = failed(START,"insufficient").put("quoteReceived","14:00:30");
+        JSONArray rows = new JSONArray().put(observation()).put(observation().put("id","sz000001"));
+        JSONObject saved = readOne(report.put("preview",rows));
+        check(saved.getJSONArray("preview").length() == 2 && saved.getJSONArray("picks").length() == 0
+                && BriefStore.canSupplement(saved,START.atTime(14,22)), "observations allow a later supplement");
+        JSONObject totals = BriefReview.summary(new JSONArray().put(saved));
+        check(totals.getInt("done")==0 && totals.getInt("tracking")==0 && totals.getInt("validDays")==0,
+                "observations do not count as selections");
+        reject(encode(issue(bars()).put("preview",rows)));
+        reject(encode(report.put("preview",rows.put(observation().put("id","sh600001")))));
+        reject(encode(report.put("preview",new JSONArray().put(observation()).put(observation()))));
+        reject(encode(report.put("preview","invalid")));
+        for (String key : new String[]{"review","sources","score"})
+            reject(encode(report.put("preview",new JSONArray().put(observation().put(key,1)))));
+        for (Object[] invalid : new Object[][]{{"baseScore",-1},{"baseScore",101},{"baseScore","70"},
+                {"id","bj600000"},{"price",0},{"quoteDate",END.toString()},{"quoteTime","14:00:31"},
+                {"previewReason"," "},{"reason",""},{"risk",""}})
+            reject(encode(report.put("preview",new JSONArray().put(observation().put((String)invalid[0],invalid[1])))));
+        JSONObject close = supplement(START,"15:22:30","15:00:00",bars()).put("quoteReceived","15:22:10")
+                .put("individualThrough","15:22:20").put("original",saved);
+        check(readOne(close).getString("individualThrough").equals("15:22:20"),"individual verification clock");
+        for (String bad : new String[]{"15:22:09","15:22:31","15:22","invalid"})
+            reject(encode(close.put("individualThrough",bad)));
+        reject(encode(issue(bars()).put("individualThrough","14:00:20")));
+        close.put("individualThrough","15:22:10").put("status","empty").put("picks",new JSONArray()).put("eligible",0);
+        JSONObject candidate = observation().put("quoteTime","15:00:00");
+        readOne(close.put("preview",new JSONArray().put(candidate)));
+        readOne(close.put("individualThrough","15:22:30"));
+        candidate.put("quoteTime","14:59:59");
+        reject(encode(close));
+    }
     static void supplementChecks() throws Exception {
         LocalDateTime at = START.atTime(14,10);
         JSONObject missed = failed(START,"missed");
@@ -111,6 +147,7 @@ public final class BriefStoreTest {
     }
     public static void main(String[] args) throws Exception {
         supplementChecks();
+        previewChecks();
         check(DAYS.size() == 8 && DAYS.get(7).equals(END.toString()),"exchange date window");
         check(BriefReview.lastClose(END.atTime(14,59)).equals(END.minusDays(1)),"intraday");
         check(BriefReview.lastClose(NOW).equals(END),"completed close");

@@ -29,6 +29,8 @@ public final class BriefNews {
         final Map<String,List<JSONObject>> events = new HashMap<>();
         final Set<String> unknown = new HashSet<>();
         final List<JSONObject> releases = new ArrayList<>();
+        LocalDateTime individualThrough;
+        private long deadline;
         String status;
         private Batch(LocalDate d,LocalDateTime through) { day=d; this.through=through; }
         JSONObject check(String id,String name,LocalDate day,String industry) throws JSONException {
@@ -36,6 +38,48 @@ public final class BriefNews {
         }
         void add(String id, JSONObject row) {
             events.computeIfAbsent(id,k -> new ArrayList<>()).add(row);
+        }
+        JSONObject checkCandidate(String id,String name,LocalDate date,String industry) throws Exception {
+            LocalDateTime at=BriefCalendar.now();
+            require(day.equals(date) && day.equals(at.toLocalDate()) && !at.isBefore(through));
+            if(deadline==0) deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(35);
+            try {
+                require(System.nanoTime()<deadline);
+                JSONObject result=BriefDisclosure.individual(id,at);
+                attach(id,result,at,BriefCalendar.now());
+                individualThrough=time(result,"through");
+            } catch(InterruptedException e) { throw e; }
+            catch(Exception e) {
+                // Never promote missing network evidence or hide a known risk.
+                JSONObject prior=check(id,name,date,industry);
+                if(prior.optBoolean("veto") || prior.optBoolean("blocked")) return prior;
+                return new JSONObject().put("verified",false);
+            }
+            return check(id,name,date,industry);
+        }
+        // Only a complete, issuer-specific response with positive coverage
+        // can prove that the current window contains no new index entries.
+        void attach(String id,JSONObject result,LocalDateTime from,LocalDateTime until) throws Exception {
+            LocalDateTime checked=time(result,"through");
+            int count=result.getInt("checkedRows");
+            require(BriefHistory.ID.matcher(id).matches() && id.equals(result.getString("individual"))
+                    && day.toString().equals(result.getString("date")) && checked.toLocalDate().equals(day)
+                    && !checked.isBefore(from.withNano(0)) && !checked.isAfter(until) && count>0 && count<=100);
+            JSONArray rows=result.getJSONArray("events");
+            require(rows.length()<=count);
+            if(result.getJSONArray("unknown").length()!=0) {unknown.add(id); return;}
+            for(int i=0;i<rows.length();i++) {
+                JSONObject row=rows.getJSONObject(i);
+                require(id.equals(id(row)) && "东方财富公告索引".equals(row.getString("provider")));
+                validate(row,day,checked,false);
+            }
+            for(int i=0;i<rows.length();i++) add(id,rows.getJSONObject(i));
+            if(rows.length()==0 && !events.containsKey(id)){
+                String stamp=checked.format(BriefCalendar.STAMP);
+                add(id,new JSONObject().put("provider","东方财富公告索引").put("id",id)
+                        .put("title","逐股核查 · 本期未检索到新公告（已核对 "+count+" 条记录）")
+                        .put("url","").put("none",true).put("received",stamp).put("verified",stamp));
+            }
         }
     }
 
@@ -124,12 +168,40 @@ public final class BriefNews {
     }
     private static JSONObject fetch(LocalDate day) throws Exception {
         JSONObject index=BriefDisclosure.fetch(day);
+        return index.put("bulletins",bulletins(day));
+    }
+    private static JSONArray bulletins(LocalDate day) throws Exception {
         JSONArray news=new JSONArray();
         try { news=BriefBulletin.fetch(day); }
         catch (InterruptedException e) { throw e; }
         catch (Exception unavailable) { /* Optional. An industry story never replaces an announcement. */ }
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-        return index.put("bulletins",news);
+        return news;
+    }
+    private static JSONObject snapshot(LocalDate day) throws Exception {
+        JSONArray news=bulletins(day);
+        return new JSONObject().put("date",day.toString()).put("bulletins",news)
+                .put("events",new JSONArray()).put("unknown",new JSONArray())
+                .put("through",BriefCalendar.now().format(BriefCalendar.STAMP));
+    }
+    static void prepareCandidates(Context c,LocalDate day,List<String> ids) throws Exception {
+        if(ids.isEmpty())return;
+        JSONObject index=read(c,false,day);
+        if(index==null)index=snapshot(day);
+        JSONArray checks=new JSONArray();
+        for(String id:ids){
+            LocalDateTime at=BriefCalendar.now();
+            if(!at.toLocalDate().equals(day) || !at.isBefore(day.atTime(BriefCalendar.START).minusSeconds(12)))break;
+            try{checks.put(BriefDisclosure.individual(id,at));}
+            catch(InterruptedException e){throw e;}
+            catch(Exception unavailable){/* No neutral score without a positive response. */}
+        }
+        if(checks.length()==0)return;
+        LocalDateTime checked=BriefCalendar.now();
+        preflight(checked);
+        index.put("individualChecks",checks).put("through",checked.format(BriefCalendar.STAMP));
+        compile(index,null,checked);
+        save(c,false,index);
     }
 
     // A manual supplement gets its own snapshot. Never place post-14:00 news
@@ -137,7 +209,9 @@ public final class BriefNews {
     static Batch supplement(Context c,LocalDateTime began) throws Exception {
         if (!BriefCalendar.supplementWindow(began)) throw new IOException("当前不在补选时段");
         LocalDate day=began.toLocalDate();
-        JSONObject index=fetch(day);
+        // Fetch the actual shortlist after ranking. The moving all-market
+        // announcement feed must not be able to abort a complete quote scan.
+        JSONObject index=snapshot(day);
         JSONObject personal=read(c,true,day);
         return supplement(index,personal,began,BriefCalendar.now());
     }
@@ -249,6 +323,16 @@ public final class BriefNews {
                 try { validate(release,day,until,true); b.releases.add(release); }
                 catch (Exception skip) { /* Ambiguous RSS metadata is never scored. */ }
             }
+            JSONArray checks=auto.optJSONArray("individualChecks");
+            if(checks!=null){
+                require(!supplement && checks.length()<=32);
+                for(int i=0;i<checks.length();i++){
+                    JSONObject check=checks.getJSONObject(i);
+                    String id=check.getString("individual");
+                    try { b.attach(id,check,day.atStartOfDay(),through); }
+                    catch(Exception invalid){ b.unknown.add(id); }
+                }
+            }
             status="公告索引核对至 "+through.format(BriefCalendar.HMS)+"，仅核对标题和时间，未逐篇查阅全文。国家统计局快讯 "+b.releases.size()+" 条。";
         }
         if (personal!=null) {
@@ -296,7 +380,9 @@ public final class BriefNews {
     }
     private static JSONObject check(Batch b,String id,String name,LocalDate day,String industry) throws JSONException {
         JSONObject unavailable=new JSONObject().put("verified",false).put("reason","公开索引未能逐股核实");
-        if (b==null || !b.day.equals(day) || !b.events.containsKey(id) || b.unknown.contains(id)) return unavailable;
+        if (b==null || !b.day.equals(day)) return unavailable;
+        if (b.unknown.contains(id)) return unavailable.put("blocked",true);
+        if (!b.events.containsKey(id)) return unavailable;
         List<JSONObject> items=new ArrayList<>(b.events.get(id));
         for(JSONObject r:b.releases) if (associated(r.optString("title"),id,name,industry)) items.add(r);
         items.sort(Comparator.comparing((JSONObject e)->e.optString("received")).thenComparing(e -> e.optString("url")));
@@ -333,9 +419,11 @@ public final class BriefNews {
                 positive=3;
             }
         }
-        if ((unclear && !veto) || sources.length()==0) return unavailable;
+        if ((unclear && !veto) || sources.length()==0) return unavailable.put("blocked",true);
         int delta=(negative<0 ? negative : positive)+bulletin;
         String reason=manual ? "含本人逐股核查记录。" : "已核对公开公告索引的标题和时间。";
+        if (!manual && b.events.get(id).size()==1 && b.events.get(id).get(0).optBoolean("none"))
+            reason="逐股核查未检索到本期新公告，公告项计 0 分。";
         if (negative==0 && positive>0) reason+="公告标题提供了经营或增持回购线索，实际影响仍需查阅原文。";
         if (bulletin!=0) reason+="相关统计局快讯已纳入评分。";
         String risk=veto ? "公告标题涉及重大风险，本期排除。" : negative<0 ? "公告标题存在风险信号，请先核对原文。"

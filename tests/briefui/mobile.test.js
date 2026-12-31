@@ -56,6 +56,110 @@ async function openPage(t,width,clock){
 const missed={date:today,mode:'trial',status:'missed',completed:'14:10:00',
   reason:'截止前没有运行记录，不使用事后行情补选。',picks:[]};
 const supplementPath='a[href="/brief/action/supplement"]';
+const observer={id:'sh600000',name:'示例智造',price:18.6,quoteTime:'15:00:00',baseScore:68.129,
+  reason:'营收同比增长 37.1%，净利润同比增长 60.5%，近四季经营现金流为正。现价高于 20 日均线，近 20 日上涨 5.2%。',
+  risk:'近 120 日最大回撤 12.5%。历史区间不代表未来涨跌范围。',previewReason:'关键公告尚未核实'};
+const preview={date:today,quoteBasis:'close',at:'15:31:34',total:5225,valid:5218,excluded:14,
+  missing:9,unchecked:5,vetoed:0,reviewed:0,eligible:0,status:'insufficient',picks:[],
+  preview:[observer,{...observer,id:'sz300001',name:'示例光学',price:122.45,baseScore:67.921,previewReason:'综合分未达到 70 分'}]};
+test('内参 · 补选显示两只初筛观察、个股详情和未入选原因，不混入正式记录',options,async t=>{
+  const {page,state,click,text,check,back}=await openPage(t,360);
+  const refresh=()=>page.evaluate(()=>window.refreshBrief());
+  const run=page.locator(supplementPath);
+  Object.assign(state,{issues:[],canSupplement:true,afterClose:true,enabled:false,
+    supplementError:'15:31:34 核对 5225 只，5218 只有效报价。部分必要数据尚未核实，暂停推荐。'});
+  await click('briefOpen');await refresh();
+  assert.equal(await run.innerText(),'重新筛选');
+  assert.match(await text(),/重新筛选查看结果/);
+  assert.doesNotMatch(await text(),/补选未完成|示例智造/);
+  state.supplementError='公告索引不完整或已变化';
+  await refresh();
+  assert.equal(await run.innerText(),'重新筛选');
+  Object.assign(state,{supplementPreview:preview,supplementError:''});
+  await refresh();
+  const value=await text();
+  assert.match(value,/初筛观察 · 2 只/);
+  assert.match(value,/15:31:34/);
+  assert.match(value,/未正式入选，不计入七日复盘/);
+  assert.match(value,/示例智造[\s\S]*600000[\s\S]*68\.13[\s\S]*18\.60[\s\S]*关键公告尚未核实/);
+  assert.match(value,/示例光学[\s\S]*300001[\s\S]*67\.92[\s\S]*122\.45[\s\S]*综合分未达到/);
+  assert.doesNotMatch(value,/补选未完成|重试补选|入选价|开始跟踪|暂停推荐/);
+  const buttons=page.locator('.jb-observation button');
+  assert.equal(await buttons.count(),2);
+  const second=await buttons.nth(1).boundingBox();
+  assert.ok(second.y+second.height<=page.viewportSize().height);
+  assert.equal(await run.innerText(),'重新核查');
+  await check('supplement-preview');
+  await click('detail:sz300001');await back();
+  assert.equal(await buttons.count(),2);
+  await click('brief:audit');
+  assert.match(await text(),/5218 \/ 5225/);
+  assert.match(await text(),/必要指标不足\s*9 只/);
+  assert.match(await text(),/公告未核实\s*5 只/);
+  await click('brief:archive');
+  assert.doesNotMatch(await text(),/示例智造|示例光学/);
+  await back();await back();
+  assert.match(await page.locator('.jb-entry').innerText(),/初筛观察 2 只/);
+  await click('briefOpen');
+  Object.assign(state,{issues:[missed],supplementing:true,running:true,message:'核查进行中'});
+  await refresh();
+  assert.match(await text(),/核查进行中/);
+  assert.equal(await run.count(),0);
+  Object.assign(state,{supplementing:false,running:false,supplementError:'公告请求超时',message:''});
+  await refresh();
+  assert.match(await text(),/本次更新失败，显示 15:31:34 的结果。公告请求超时/);
+  assert.equal(await buttons.count(),2);
+  Object.assign(state,{issues:[issue],supplementing:false,running:false,message:''});
+  await refresh();
+  assert.equal(await buttons.count(),0);
+  assert.match(await text(),/入选 2 只/);
+  assert.equal(await run.count(),0);
+});
+test('内参 · 仅展示当日有效初筛，区分空缺、失效和补选覆盖',options,async t=>{
+  const {page,state,click,text,check}=await openPage(t,320);
+  const refresh=()=>page.evaluate(()=>window.refreshBrief());
+  const daily={...preview,mode:'trial',quoteBasis:undefined,at:undefined,completed:'14:10:00',
+    preview:[{...observer,name:'<测试>',quoteTime:'14:08:00',previewReason:'<img src="bad">'},
+      {...observer,id:'sz300001" onclick="alert(1)'},{...observer,baseScore:null}]};
+  Object.assign(state,{issues:[daily],canSupplement:true,supplementPreview:{...preview,date:'2026-12-29'}});
+  await click('briefOpen');await refresh();
+  assert.match(await text(),/初筛观察 · 1 只/);
+  assert.match(await text(),/<测试>/);
+  assert.equal(await page.locator('.jb-observation img').count(),0);
+  assert.doesNotMatch(await text(),/示例智造|示例光学/);
+  state.supplementPreview=preview;
+  await refresh();
+  assert.match(await text(),/示例智造/);
+  assert.doesNotMatch(await text(),/<测试>/);
+  await page.addStyleTag({content:'body{-webkit-text-size-adjust:130%!important}'});
+  await check('preview-large-320');
+  state.issues=[{...daily,status:'empty',preview:[],reason:'没有通过初筛的股票。'}];
+  await refresh();
+  assert.match(await text(),/没有通过初筛的股票/);
+  assert.doesNotMatch(await text(),/示例智造|示例光学/);
+  assert.equal(await page.locator(supplementPath).count(),0);
+  state.issues=[];
+  state.supplementPreview={...preview,mode:'demo'};
+  await refresh();
+  assert.doesNotMatch(await text(),/示例智造|示例光学/);
+});
+test('内参 · 逐股核查无新公告保留核查时间，避免伪造发布时间和来源链接',options,async t=>{
+  const {page,state,click,text,check}=await openPage(t,360);
+  const proof={provider:'公开公告索引',title:'逐股核查 · 本期未检索到新公告（已核对 12 条记录）',
+    none:true,url:'',published:'—',received:'15:19:13',verified:'15:19:14'};
+  state.issues=[{...issue,supplement:true,quoteBasis:'close',newsThrough:'15:19:00',individualThrough:'15:19:14',
+    completed:'15:19:25',unchecked:0,picks:[{...pick,quoteTime:'15:00:00',sources:[proof],delta:0,score:pick.baseScore}]}];
+  await click('briefOpen');await page.evaluate(()=>window.refreshBrief());
+  await click('brief:audit');
+  assert.match(await text(),/逐股核查完成\s*15:19:14/);
+  assert.match(await text(),/本期未检索到新公告（已核对 12 条记录）/);
+  assert.match(await text(),/消息调整\s*0\.00/);
+  assert.doesNotMatch(await text(),/发布时间/);
+  assert.equal(await page.locator('.jb-source').count(),0);
+  await check('individual-proof');
+  await click('brief:rules');
+  assert.match(await page.locator('.sheet.briefRules').innerText(),/结果完整.*按中性处理，公告计 0 分/);
+});
 test('内参 · 当日可补选，展示进度、失败重试与原始记录',options,async t=>{
   const {page,state,click,text,check,back}=await openPage(t,360);
   const refresh=()=>page.evaluate(()=>window.refreshBrief());

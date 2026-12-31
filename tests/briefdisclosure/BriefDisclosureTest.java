@@ -135,9 +135,70 @@ public final class BriefDisclosureTest {
             return head;
         },"first page changed with same total");
     }
+    static final LocalDateTime AT=LocalDateTime.of(2026,12,31,15,31);
+    static final Clock RECEIVED=clock(AT.plusSeconds(2));
+    static JSONObject individual(JSONObject response) throws Exception {
+        return BriefDisclosure.individual("sz000811",AT,n -> response,RECEIVED);
+    }
+    static void invalidIndividual(JSONObject response,String label) throws Exception {
+        try { individual(response); }
+        catch (IOException | JSONException | DateTimeException expected) { checks++; return; }
+        throw new AssertionError(label);
+    }
+    static void individualRows() throws Exception {
+        JSONObject result=individual(one(row(1)));
+        check(result.getString("individual").equals("sz000811") && result.getInt("checkedRows")==1 &&
+                result.getString("through").equals("2026-12-31 15:31:02") &&
+                result.getJSONArray("events").length()==0 && result.getJSONArray("unknown").length()==0,
+                "quiet issuer verified via a matching historical entry at actual query time");
+        JSONObject inv=row(5).put("codes",new JSONArray().put(code("000811","0","INV")));
+        JSONArray batch=new JSONArray().put(row(1)).put(inv)
+                .put(row(2).put("display_time","2026-12-30 14:00:00:000"))
+                .put(row(3).put("display_time","2026-12-30 19:42:39:348"))
+                .put(row(4).put("display_time","2026-12-31 15:29:00").put("notice_date","2027-01-04"));
+        result=individual(page(1,5,batch));
+        JSONArray events=result.getJSONArray("events");
+        check(events.length()==2 && result.getInt("checkedRows")==5,
+                "exclude history and exact cutoff, include previous evening and next nominal trading date");
+        check(events.getJSONObject(0).getString("published").equals("2026-12-30 19:42:39") &&
+                events.getJSONObject(1).getString("verified").equals(result.getString("through")),
+                "same-day receipt and actual display times");
+        JSONObject joint=row(6).put("display_time","2026-12-31 13:00:42")
+                .put("codes",new JSONArray().put(code("600001","1","A")).put(code("000811","0","A")));
+        events=individual(one(joint)).getJSONArray("events");
+        check(events.length()==1 && events.getJSONObject(0).getString("id").equals("sz000811"),
+                "individual query cannot attest a second owner");
+        invalidIndividual(page(1,0,new JSONArray()),"absence of all history is unverified");
+        invalidIndividual(one(inv),"INV alone cannot verify the issuer");
+        invalidIndividual(one(row(1).put("codes",new JSONArray().put(code("000811","1","A")))),"other exchange");
+        invalidIndividual(one(row(1).put("codes",new JSONArray().put(code("000811","0","Index")))),"index alias");
+        JSONObject wrong=row(2).put("codes",new JSONArray().put(code("000812","0","A")));
+        invalidIndividual(page(1,2,new JSONArray().put(row(1)).put(wrong)),"mixed history");
+        invalidIndividual(one(row(1).put("display_time","2026-12-31 15:31:02:001")),"future timestamp");
+        invalidIndividual(one(row(1).put("display_time","invalid")),"unknown display time");
+        invalidIndividual(one(row(1).put("notice_date","2027-01-05")),"outside nominal range");
+        invalidIndividual(one(row(1).put("notice_date","2026-10-31")),"stale response");
+        invalidIndividual(one(row(1).put("display_time","2026-12-31 12:00:00").put("title_ch","")),
+                "missing title cannot become a quiet period");
+        invalidIndividual(page(1,2,new JSONArray().put(row(1)).put(row(1))),"duplicate article");
+        JSONArray first=new JSONArray();
+        for(int i=0;i<100;i++) first.put(row(i));
+        invalidIndividual(page(1,101,first),"do not accept a single page of a multi-page issuer query");
+        for(String id:new String[]{"sh000811","sz000811&","sz600000","000811",null}) {
+            try { BriefDisclosure.individual(id,AT,n -> {throw new AssertionError("request with invalid id");},RECEIVED); }
+            catch(IOException expected) { checks++; continue; }
+            throw new AssertionError("invalid issuer accepted");
+        }
+        for(LocalDateTime t:new LocalDateTime[]{AT.plusDays(1),AT.minusDays(1),AT.plusSeconds(3)}) {
+            try { BriefDisclosure.individual("sz000811",t,n -> one(row(1)),RECEIVED); }
+            catch(IOException expected) { checks++; continue; }
+            throw new AssertionError("invalid query date or time");
+        }
+    }
     public static void main(String[] args) throws Exception {
         rows();
         pages();
+        individualRows();
         System.out.println("Brief disclosure checks passed: " + checks);
     }
 }

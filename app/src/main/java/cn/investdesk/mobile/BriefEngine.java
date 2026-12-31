@@ -24,7 +24,7 @@ public final class BriefEngine {
     private static final Pattern RISK = Pattern.compile("ST|退|停牌|^[NC]", Pattern.CASE_INSENSITIVE);
     private static final LocalTime CLOSE = LocalTime.of(15, 0);
     private static final int MIN_SCORE = 70, MAX_NEWS = 4, MIN_NEWS = -6;
-    private static final String RULE = "v1.0 试验版";
+    private static final String RULE = "v1.1 试验版";
 
     interface News {
         JSONObject check(String id, String name, LocalDate day) throws Exception;
@@ -127,7 +127,27 @@ public final class BriefEngine {
 
     public static void prepare(Context context) throws Exception {
         LocalDate day = BriefCalendar.today();
-        if (BriefCalendar.trading(day)) new Inputs(context, day, Phase.PREPARE);
+        if (!BriefCalendar.trading(day)) return;
+        Inputs input = new Inputs(context, day, Phase.PREPARE);
+        LocalDateTime at = BriefCalendar.now();
+        if (at.isBefore(day.atTime(13,40)) || !at.isBefore(day.atTime(13,59))) return;
+        // These prices are used only to prioritise early disclosure checks.
+        // The 14:00 scan still starts from scratch across the entire universe.
+        JSONArray quotes = new JSONObject(Market.scan(String.join(",",new TreeSet<>(input.history.keySet()))))
+                .optJSONArray("quotes");
+        if (quotes == null) return;
+        List<JSONObject> candidates = new ArrayList<>();
+        for (int i=0;i<quotes.length();i++) {
+            JSONObject q=quotes.getJSONObject(i);
+            String id=q.optString("id");
+            JSONObject p=score(q,input.factors.optJSONObject(id),input.history.get(id));
+            if (p!=null && day.toString().equals(p.optString("quoteDate")) && p.optDouble("baseScore")>=64)
+                candidates.add(p);
+        }
+        candidates.sort(ranking("baseScore"));
+        List<String> ids=new ArrayList<>();
+        for (int i=0;i<Math.min(32,candidates.size());i++) ids.add(candidates.get(i).getString("id"));
+        BriefNews.prepareCandidates(context,day,ids);
     }
 
     public static JSONObject scan(Context context) throws Exception {
@@ -157,13 +177,15 @@ public final class BriefEngine {
             throw new IOException("手机时间发生变化，请重新核实行情");
         JSONObject report = select(input.ids, market, input.factors, input.history, observed, (id,name,d) -> {
             String industry = input.factors.getJSONObject(id).optString("industry","");
-            return phase == Phase.SUPPLEMENT ? news.check(id,name,d,industry)
+            return phase == Phase.SUPPLEMENT ? news.checkCandidate(id,name,d,industry)
                     : BriefNews.check(id,name,d,industry);
         }, phase);
         LocalDateTime finished = BriefCalendar.now();
         phase.requireWindow(day, finished);
         if (finished.isBefore(observed)) throw new IOException("手机时间发生变化，请重新核实行情");
         verifyFresh(market, report, observed, finished);
+        if (phase==Phase.SUPPLEMENT && news.individualThrough!=null)
+            report.put("individualThrough",news.individualThrough.format(CLOCK));
         return report.put("quoteRequested",requested.format(CLOCK)).put("quoteReceived",observed.format(CLOCK))
                 .put("reportPeriod",Factors.period(day).toString());
     }
@@ -179,6 +201,7 @@ public final class BriefEngine {
             if (current(q, observed) && current(q, finished)) count++;
         }
         if (count * 100 < report.getInt("total") * 95) throw new IOException("核对期间有效行情已不足 95%");
+        if (selected.length()==0 && report.has("preview")) selected=report.getJSONArray("preview");
         for (int i = 0; i < selected.length(); i++) {
             LocalTime time = LocalTime.parse(selected.getJSONObject(i).getString("quoteTime"), CLOCK);
             if (!current(observed.toLocalDate().atTime(time), finished))
@@ -311,6 +334,12 @@ public final class BriefEngine {
         return true;
     }
 
+    private static Comparator<JSONObject> ranking(String field) {
+        return Comparator.comparingDouble((JSONObject p) -> p.optDouble(field)).reversed()
+                .thenComparing(Comparator.comparingDouble((JSONObject p) -> p.optDouble("amount")).reversed())
+                .thenComparing(p -> p.optString("id"));
+    }
+
     static JSONObject select(Set<String> ids, JSONObject market, JSONObject factors, Map<String, BriefHistory> history,
                              LocalDateTime now, News news) throws Exception {
         return select(ids, market, factors, history, now, news, Phase.REGULAR);
@@ -328,6 +357,7 @@ public final class BriefEngine {
             sessions[i] = (int) date.toEpochDay();
         }
         int missing = 0, unchecked = 0, vetoed = 0, reviewed = 0;
+        List<JSONObject> candidates = new ArrayList<>();
         for (JSONObject q : rows) {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
             String id = q.getString("id"), name = q.optString("name", "").trim();
@@ -345,7 +375,15 @@ public final class BriefEngine {
                 continue;
             }
             JSONObject p = score(q,f,h);
-            if (p == null || p.getDouble("baseScore") + MAX_NEWS < MIN_SCORE) continue;
+            if (p != null && p.getDouble("baseScore") + MAX_NEWS >= MIN_SCORE) candidates.add(p);
+        }
+        // Check strongest candidates first, without changing the final
+        // news-adjusted ranking. A veto never enters either list.
+        candidates.sort(ranking("baseScore"));
+        JSONArray preview=new JSONArray();
+        for (JSONObject p : candidates) {
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            String id=p.getString("id"), name=p.getString("name");
             JSONObject info;
             try { info = news.check(id, name, day); }
             catch (InterruptedException interrupted) { throw interrupted; }
@@ -354,28 +392,31 @@ public final class BriefEngine {
                     || !finite(info, "delta") || info.optDouble("delta") > MAX_NEWS || info.optDouble("delta") < MIN_NEWS
                     || info.optJSONArray("sources") == null) {
                 unchecked++;
+                if (preview.length()<2 && (info==null || (!info.optBoolean("blocked") && !info.optBoolean("veto"))))
+                    preview.put(p.put("previewReason","公告未核实，暂不入选"));
                 continue;
             }
             reviewed++;
             if (info.optBoolean("veto")) { vetoed++; continue; }
             // Keep full precision through the cutoff and both tie breakers.
             double delta = info.getDouble("delta"), score = p.getDouble("baseScore") + delta;
-            if (score < MIN_SCORE) continue;
-            p.put("score", score).put("delta", delta).put("sources", info.getJSONArray("sources"));
             for (String key : new String[]{"reason", "risk"}) {
                 String extra = info.optString(key, "").trim();
                 if (!extra.isEmpty()) p.put(key, p.getString(key) + " " + extra);
             }
+            if (score < MIN_SCORE) {
+                if(preview.length()<2) preview.put(p.put("previewReason","核查后未达 70 分"));
+                continue;
+            }
+            p.put("score", score).put("delta", delta).put("sources", info.getJSONArray("sources"));
             eligible.add(p);
         }
-        eligible.sort(Comparator.comparingDouble((JSONObject p) -> p.optDouble("score")).reversed()
-                .thenComparing(Comparator.comparingDouble((JSONObject p) -> p.optDouble("amount")).reversed())
-                .thenComparing(p -> p.optString("id")));
+        eligible.sort(ranking("score"));
         JSONArray picks = new JSONArray();
         for (int i = 0; i < Math.min(2, eligible.size()); i++) picks.put(eligible.get(i));
         boolean published = picks.length() > 0, insufficient = !published && (unchecked > 0 || missing > 0);
         String reason = published ? "通过筛选 " + eligible.size() + " 只，入选 " + picks.length() + " 只。"
-                : insufficient ? "部分必要数据尚未核实，暂停推荐。" : "今日没有股票通过全部筛选条件。";
+                : insufficient ? "本次没有通过全部核查的股票。" : "今日没有股票通过全部筛选条件。";
         if (unchecked > 0) reason += "关键公告无法核实 " + unchecked + " 只。";
         if (missing > 0) reason += "必要指标不足 " + missing + " 只。";
         JSONObject report = new JSONObject().put("date", day.toString()).put("rule", RULE)
@@ -384,6 +425,7 @@ public final class BriefEngine {
                 .put("excluded", unchecked + missing + vetoed).put("missing", missing)
                 .put("unchecked", unchecked).put("vetoed", vetoed).put("reviewed", reviewed)
                 .put("reason", reason).put("picks", picks);
+        if (!published) report.put("preview",preview);
         if (phase == Phase.SUPPLEMENT)
             report.put("quoteBasis", now.toLocalTime().isBefore(CLOSE) ? "live" : "close");
         return report;
